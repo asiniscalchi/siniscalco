@@ -47,18 +47,29 @@ impl super::QuoteProvider for ITickProvider {
 
 /// Maps our exchange suffix to an iTick region code, and returns
 /// the bare ticker code (without the suffix).
-fn split_symbol(symbol: &str) -> (&str, &str) {
-    let (base, suffix) = match symbol.rsplit_once('.') {
-        Some((b, s)) => (b, s),
-        None => return ("US", symbol),
+/// iTick does not document how it writes share classes, units, warrants or
+/// preferred shares, so those are refused rather than sent as another ticker.
+fn split_symbol(symbol: &str) -> Result<(&str, &str), AssetPriceRefreshError> {
+    let refused = || {
+        AssetPriceRefreshError::Provider(format!(
+            "asset price refresh failed: no iTick region or code known for symbol {symbol}"
+        ))
     };
+    let Some((base, suffix)) = symbol.rsplit_once('.') else {
+        return Ok(("US", symbol));
+    };
+    if base.contains('.') {
+        return Err(refused());
+    }
     let region = match suffix {
+        "US" => "US",
         "MI" => "IT",
         "AS" => "NL",
         "PA" => "FR",
         "DE" | "F" => "DE",
         "L" | "IL" => "GB",
         "SW" | "VX" => "CH",
+        "LS" => "PT",
         "HK" => "HK",
         "T" => "JP",
         "SI" => "SG",
@@ -68,9 +79,9 @@ fn split_symbol(symbol: &str) -> (&str, &str) {
         "TO" | "V" => "CA",
         "MX" => "MX",
         "NS" | "BO" => "IN",
-        _ => "US",
+        _ => return Err(refused()),
     };
-    (region, base)
+    Ok((region, base))
 }
 
 /// Fetches a quote from the iTick `/stock/quotes` endpoint.
@@ -83,7 +94,7 @@ pub async fn fetch_itick_quote(
     symbol: &str,
 ) -> Result<AssetQuote, AssetPriceRefreshError> {
     let currency = super::currency_from_symbol(symbol)?;
-    let (region, code) = split_symbol(symbol);
+    let (region, code) = split_symbol(symbol)?;
     let url = format!("{}/stock/quotes", base_url.trim_end_matches('/'));
 
     let response = client

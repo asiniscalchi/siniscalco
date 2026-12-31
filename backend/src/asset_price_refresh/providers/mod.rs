@@ -87,12 +87,15 @@ fn parse_quote_currency(
 /// Infers the price currency from the exchange suffix in a symbol.
 /// For example, `GRID.MI` → EUR (Borsa Italiana), `VOD.L` → GBP (London).
 /// Only symbols recognised as US ones are USD; any other suffix is refused.
+/// Suffixes are case-sensitive.
 fn currency_from_symbol(symbol: &str) -> Result<Currency, AssetPriceRefreshError> {
-    let Some((_, suffix)) = symbol.rsplit_once('.') else {
+    let Some((base, suffix)) = symbol.rsplit_once('.') else {
         return Ok(Currency::Usd);
     };
-    let suffix = suffix.to_ascii_uppercase();
-    match suffix.as_str() {
+    if is_us_preferred_share(base, suffix) {
+        return Ok(Currency::Usd);
+    }
+    match suffix {
         // EUR exchanges
         "MI" | "AS" | "PA" | "DE" | "F" | "BE" | "IR" | "HE" | "LS" | "VI" | "AT" => {
             Ok(Currency::Eur)
@@ -103,12 +106,23 @@ fn currency_from_symbol(symbol: &str) -> Result<Currency, AssetPriceRefreshError
         "SW" | "VX" => Ok(Currency::Chf),
         // US listings and warrants
         "US" | "WS" => Ok(Currency::Usd),
-        // US share classes (e.g. `BRK.B`), except Tokyo (`.T`) and TSX Venture (`.V`)
-        class if class.len() == 1 && !matches!(class, "T" | "V") => Ok(Currency::Usd),
+        // US share classes (e.g. `BRK.B`) and units; other letters may be foreign exchanges
+        "A" | "B" | "C" | "U" => Ok(Currency::Usd),
         _ => Err(AssetPriceRefreshError::Provider(format!(
             "asset price refresh failed: no supported currency known for exchange suffix .{suffix} of symbol {symbol}"
         ))),
     }
+}
+
+/// Recognises US preferred shares, written as `BAC.PR.K` or `JPM.PRM`.
+/// The series letter is not an exchange: `BAC.PR.L` is not a London listing.
+fn is_us_preferred_share(base: &str, suffix: &str) -> bool {
+    let series = if base.ends_with(".PR") {
+        suffix
+    } else {
+        suffix.strip_prefix("PR").unwrap_or_default()
+    };
+    matches!(series.as_bytes(), [b'A'..=b'Z'])
 }
 
 use time::format_description::well_known::Rfc3339;
