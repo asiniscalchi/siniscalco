@@ -4161,17 +4161,21 @@ async fn reducing_moving_or_deleting_acquisitions_reports_negative_position() {
 }
 
 // OPENING FX regressions: history is a direct multiplier into account base currency.
-async fn opening_fx_fixture(pool: &sqlx::SqlitePool) -> (AccountId, AssetId) {
-    let account = create_account(
+async fn opening_fx_account(pool: &sqlx::SqlitePool, name: &str) -> AccountId {
+    create_account(
         pool,
         CreateAccountInput {
-            name: account_name("Opening FX"),
+            name: account_name(name),
             account_type: AccountType::Broker,
             base_currency: Currency::Eur,
         },
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+async fn opening_fx_fixture(pool: &sqlx::SqlitePool) -> (AccountId, AssetId) {
+    let account = opening_fx_account(pool, "Opening FX").await;
     let asset = create_asset(
         pool,
         CreateAssetInput {
@@ -4415,6 +4419,9 @@ async fn assert_opening_fx_missing_history_rolls_back(scenario: &str) {
     if scenario == "currency" {
         input.currency_code = Currency::Chf;
     }
+    if scenario == "sell" {
+        input.account_id = opening_fx_account(&pool, "Destination").await;
+    }
     if scenario == "account" {
         input.account_id = create_account(
             &pool,
@@ -4498,11 +4505,14 @@ async fn opening_fx_buy_sell_conversion_reverses_cash_at_locked_rate() {
         .await
         .unwrap();
         seed_balance(&pool, account, Currency::Eur, amt("50000")).await;
-        if kind == AssetTransactionType::Sell {
+        let destination = if kind == AssetTransactionType::Sell {
             let mut seed = opening_fx_input(account, asset, "2026-01-01", Currency::Usd);
             seed.quantity = asset_quantity("60");
             create_asset_transaction(&pool, seed).await.unwrap();
-        }
+            opening_fx_account(&pool, "Destination").await
+        } else {
+            account
+        };
         let mut input = opening_fx_input(account, asset, "2026-01-02", Currency::Usd);
         input.transaction_type = kind;
         let record = create_asset_transaction(&pool, input).await.unwrap();
@@ -4510,10 +4520,11 @@ async fn opening_fx_buy_sell_conversion_reverses_cash_at_locked_rate() {
         let updated = super::update_asset_transaction(
             &pool,
             record.id,
-            opening_fx_input(account, asset, "2026-01-02", Currency::Usd),
+            opening_fx_input(destination, asset, "2026-01-02", Currency::Usd),
         )
         .await
         .unwrap();
+        assert_eq!(updated.account_id, destination);
         assert_eq!(updated.fx_rate, fx_rate("0.9"));
         assert_eq!(
             list_account_balances(&pool, account).await.unwrap()[0].amount,
@@ -4526,7 +4537,7 @@ async fn opening_fx_buy_sell_conversion_reverses_cash_at_locked_rate() {
         super::update_asset_transaction(
             &pool,
             record.id,
-            opening_fx_input(account, asset, "2026-01-10", Currency::Usd),
+            opening_fx_input(destination, asset, "2026-01-10", Currency::Usd),
         )
         .await
         .unwrap();
