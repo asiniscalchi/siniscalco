@@ -3714,7 +3714,7 @@ async fn list_portfolio_snapshots_filters_by_currency() {
 }
 
 #[tokio::test]
-async fn recalculate_snapshots_removes_snapshot_when_recompute_cannot_price_position() {
+async fn recalculate_snapshots_preserves_unpriced_days_after_trade_changes() {
     let pool = test_pool().await;
     let account_id = create_account(
         &pool,
@@ -3740,38 +3740,152 @@ async fn recalculate_snapshots_removes_snapshot_when_recompute_cannot_price_posi
     .await
     .expect("asset insert should succeed");
 
-    create_asset_transaction(
+    for day in 1..=10 {
+        insert_portfolio_snapshot_if_missing(
+            &pool,
+            amt("95"),
+            Currency::Eur,
+            &format!("2025-12-{day:02}T10:00:00Z"),
+        )
+        .await
+        .unwrap();
+    }
+    let mut expected = list_portfolio_snapshots(&pool, Currency::Eur)
+        .await
+        .unwrap();
+    let buy = |quantity| CreateAssetTransactionInput {
+        account_id,
+        asset_id,
+        transaction_type: AssetTransactionType::Buy,
+        trade_date: trade_date("2025-12-03"),
+        quantity: asset_quantity(quantity),
+        unit_price: asset_unit_price("10"),
+        currency_code: Currency::Eur,
+        notes: None,
+    };
+    let tx = create_asset_transaction(&pool, buy("1")).await.unwrap();
+    assert_eq!(
+        list_portfolio_snapshots(&pool, Currency::Eur)
+            .await
+            .unwrap(),
+        expected
+    );
+
+    upsert_asset_price(
         &pool,
-        CreateAssetTransactionInput {
-            account_id,
+        UpsertAssetPriceInput {
             asset_id,
-            transaction_type: AssetTransactionType::Buy,
-            trade_date: trade_date("2025-01-01"),
-            quantity: asset_quantity("1.000000"),
-            unit_price: asset_unit_price("10.000000"),
-            currency_code: Currency::Eur,
-            notes: None,
+            price: asset_unit_price("20"),
+            currency: Currency::Eur,
+            as_of: "2025-12-08T00:00:00Z".to_string(),
         },
     )
     .await
-    .expect("transaction insert should succeed");
-    insert_portfolio_snapshot_if_missing(
-        &pool,
-        amt("100.000000"),
-        Currency::Eur,
-        "2025-01-02T10:00:00Z",
-    )
-    .await
-    .expect("snapshot insert should succeed");
-
-    recalculate_snapshots_from_date(&pool, "2025-01-01", Currency::Eur)
+    .unwrap();
+    super::update_asset_transaction(&pool, tx.id, buy("2"))
         .await
-        .expect("recalculation should remove snapshot when replacement cannot be computed");
+        .unwrap();
+    for snapshot in &mut expected[7..] {
+        snapshot.total_value = amt("120");
+    }
+    assert_eq!(
+        list_portfolio_snapshots(&pool, Currency::Eur)
+            .await
+            .unwrap(),
+        expected
+    );
 
+    // Deleting the second buy still leaves the first position without early prices.
+    let second = create_asset_transaction(&pool, buy("1")).await.unwrap();
+    let after_buy = list_portfolio_snapshots(&pool, Currency::Eur)
+        .await
+        .unwrap();
+    assert_eq!(after_buy[9].total_value, amt("130"));
+    super::delete_asset_transaction(&pool, second.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        list_portfolio_snapshots(&pool, Currency::Eur)
+            .await
+            .unwrap(),
+        expected
+    );
+
+    // The EUR valuation is known on the 10th, but the EUR/USD rate is missing.
+    insert_portfolio_snapshot_if_missing(&pool, amt("150"), Currency::Usd, "2025-12-10T09:00:00Z")
+        .await
+        .unwrap();
+    let usd = list_portfolio_snapshots(&pool, Currency::Usd)
+        .await
+        .unwrap();
+    recalculate_snapshots_from_date(&pool, "2025-12-10", Currency::Usd)
+        .await
+        .unwrap();
+    assert_eq!(
+        list_portfolio_snapshots(&pool, Currency::Usd)
+            .await
+            .unwrap(),
+        usd
+    );
+}
+
+#[tokio::test]
+async fn recalculate_snapshots_rolls_back_on_second_write_failure() {
+    let pool = test_pool().await;
+    for day in ["01", "02"] {
+        insert_portfolio_snapshot_if_missing(
+            &pool,
+            amt("95"),
+            Currency::Eur,
+            &format!("2025-12-{day}T10:00:00Z"),
+        )
+        .await
+        .unwrap();
+    }
+    let before = list_portfolio_snapshots(&pool, Currency::Eur)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_second BEFORE UPDATE ON portfolio_snapshots
+        WHEN date(OLD.recorded_at) = '2025-12-02'
+        BEGIN SELECT RAISE(ABORT, 'second write failed'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let error = recalculate_snapshots_from_date(&pool, "2025-12-01", Currency::Eur)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("second write failed"));
+    assert_eq!(
+        list_portfolio_snapshots(&pool, Currency::Eur)
+            .await
+            .unwrap(),
+        before
+    );
+}
+
+#[tokio::test]
+async fn recalculate_snapshots_keeps_concurrent_daily_insert() {
+    let pool = test_pool().await;
+    insert_portfolio_snapshot_if_missing(&pool, amt("95"), Currency::Eur, "2025-12-01T10:00:00Z")
+        .await
+        .unwrap();
+    // Queue the daily job behind the date query on the single connection.
+    let timestamp = "2025-12-02T10:00:00Z";
+    let (recalculation, daily) = tokio::join!(
+        biased;
+        recalculate_snapshots_from_date(&pool, "2025-12-01", Currency::Eur),
+        insert_portfolio_snapshot_if_missing(&pool, amt("99"), Currency::Eur, timestamp),
+    );
+    recalculation.unwrap();
+    daily.unwrap();
     let snapshots = list_portfolio_snapshots(&pool, Currency::Eur)
         .await
-        .expect("snapshot list should succeed");
-    assert_eq!(snapshots.len(), 0);
+        .unwrap();
+    assert_eq!(snapshots.len(), 2);
+    assert_eq!(snapshots[1].recorded_at, timestamp);
+    assert_eq!(snapshots[1].total_value, amt("99"));
 }
 
 #[tokio::test]
