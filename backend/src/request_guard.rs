@@ -26,18 +26,35 @@ pub async fn require_known_host(
     request: Request,
     next: Next,
 ) -> Response {
-    let known = match request.headers().get(header::HOST) {
-        Some(_) => host_authority(request.headers())
-            .is_some_and(|authority| is_known_host(authority.host(), &allowed_hosts)),
-        None => request
-            .uri()
-            .authority()
-            .is_none_or(|authority| is_known_host(authority.host(), &allowed_hosts)),
+    let is_known = |authority: Option<Authority>| {
+        authority.is_some_and(|authority| is_known_host(authority.host(), &allowed_hosts))
     };
-    if !known {
+    let headers = request.headers();
+    if headers.contains_key(header::HOST) && !is_known(host_authority(headers)) {
         return reject(&request, StatusCode::FORBIDDEN, "host is not allowed");
     }
+    // An absolute-form request URI (`GET http://host/path`) names a host of its own.
+    if let Some(authority) = request.uri().authority()
+        && !is_known(parse_authority(authority.as_str()))
+    {
+        return reject(&request, StatusCode::FORBIDDEN, "URI host is not allowed");
+    }
     next.run(request).await
+}
+
+/// Warns about `ALLOWED_HOSTS` entries that no `Host` header can match.
+pub fn warn_about_unusable_hosts(allowed_hosts: &[String]) {
+    for entry in allowed_hosts {
+        let usable = !entry.contains('*')
+            && parse_authority(entry).is_some_and(|authority| authority.host() == entry);
+        if !usable {
+            warn!(
+                ?entry,
+                "ignoring ALLOWED_HOSTS entry: expected a host name such as nas.local, \
+                 without scheme, port or path"
+            );
+        }
+    }
 }
 
 /// Refuses an `Origin` other than the one the request is addressed to. Clients that are not
@@ -76,8 +93,26 @@ pub async fn require_json_post(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
+/// Returns `None` unless there is exactly one valid `Host`.
 fn host_authority(headers: &HeaderMap) -> Option<Authority> {
-    headers.get(header::HOST)?.to_str().ok()?.parse().ok()
+    let mut hosts = headers.get_all(header::HOST).iter();
+    match (hosts.next(), hosts.next()) {
+        (Some(host), None) => parse_authority(host.to_str().ok()?),
+        _ => None,
+    }
+}
+
+/// Accepts only `host` or `host:port`. `Authority` alone also accepts user information and ports
+/// that are not valid numbers.
+fn parse_authority(value: &str) -> Option<Authority> {
+    let authority: Authority = value.parse().ok()?;
+    let after_host = value.strip_prefix(authority.host())?;
+    let valid = after_host.is_empty()
+        || after_host.strip_prefix(':').is_some_and(|port| {
+            // `u16` also parses a leading `+`.
+            port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok()
+        });
+    valid.then_some(authority)
 }
 
 fn is_known_host(host: &str, allowed_hosts: &[String]) -> bool {
@@ -95,9 +130,7 @@ fn is_known_host(host: &str, allowed_hosts: &[String]) -> bool {
 
 /// The app is served over plain HTTP, so its own origin is always `http://` followed by `Host`.
 fn is_own_origin(origin: &str, headers: &HeaderMap) -> bool {
-    let origin = origin
-        .strip_prefix("http://")
-        .and_then(|authority| authority.parse::<Authority>().ok());
+    let origin = origin.strip_prefix("http://").and_then(parse_authority);
 
     match (origin, host_authority(headers)) {
         (Some(origin), Some(host)) => {

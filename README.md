@@ -70,6 +70,8 @@ To open the app with a host name, list it without scheme or port, separating mul
 ALLOWED_HOSTS=nas.local,siniscalco.lan
 ```
 
+Entries in any other format, including wildcards, are ignored with a warning at startup.
+
 A reverse proxy in front of the backend must forward the original `Host` header. Only plain `http://` origins are accepted, so the web UI does not work behind a proxy that adds HTTPS.
 
 ### Tagged image deploy with Compose
