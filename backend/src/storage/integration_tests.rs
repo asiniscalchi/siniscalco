@@ -5616,3 +5616,142 @@ async fn cash_history_zero_balance_needs_no_fx_rate() {
     assert_eq!(snapshots[0].total_value, amt("500"));
     assert_eq!(snapshots[1].total_value, amt("500"));
 }
+
+#[tokio::test]
+async fn historical_lookups_match_sqlite_dates_every_day() {
+    use super::asset_prices::get_historical_asset_price;
+    use super::fx::{HistoricalFxFallback, select_historical_fx_rate};
+
+    let pool = test_pool().await;
+    let (_, asset) = opening_fx_fixture(&pool).await;
+    let suffixes = [
+        "00:00:00Z",
+        "23:59:59+00:00",
+        "23:59:59.123456Z",
+        "23:59:59.123456Z",
+        "23:59:59.999999+00:00",
+        "00:00:00+14:00",
+        "23:59:59-08:00",
+    ];
+    for day in 2..=26 {
+        for (i, suffix) in suffixes.iter().enumerate() {
+            if day % 5 == 0 || (day % 5 != 1 && day % 7 != i) {
+                continue;
+            }
+            let timestamp = format!("2025-01-{day:02}T{suffix}");
+            let value = (day * 100 + i) as i64;
+            sqlx::query("INSERT INTO asset_price_history(asset_id,price,currency_code,recorded_at) VALUES (?,?,'USD',?)")
+                .bind(asset.as_i64()).bind(value).bind(&timestamp).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO fx_rate_history(from_currency,to_currency,rate,recorded_at) VALUES ('USD','EUR',?,?)")
+                .bind(value).bind(&timestamp).execute(&pool).await.unwrap();
+        }
+    }
+
+    for day in 1..=31 {
+        let date = format!("2025-01-{day:02}");
+        let price: Option<i64> = sqlx::query_scalar(
+            "SELECT price FROM asset_price_history WHERE asset_id = ? AND date(recorded_at) <= date(?)
+             ORDER BY recorded_at DESC LIMIT 1",
+        ).bind(asset.as_i64()).bind(&date).fetch_optional(&pool).await.unwrap();
+        assert_eq!(
+            get_historical_asset_price(&pool, asset, &date)
+                .await
+                .unwrap(),
+            price.map(|v| (Amount::from_scaled_i64(v), Currency::Usd)),
+            "{date}"
+        );
+        for later in [false, true] {
+            let rate: Option<i64> = sqlx::query_scalar(
+                "SELECT COALESCE(
+                    (SELECT rate FROM fx_rate_history WHERE from_currency='USD' AND to_currency='EUR'
+                     AND date(recorded_at) <= date(?1) ORDER BY recorded_at DESC, id DESC LIMIT 1),
+                    (SELECT rate FROM fx_rate_history WHERE from_currency='USD' AND to_currency='EUR'
+                     AND date(recorded_at) > date(?1) AND ?2 ORDER BY recorded_at, id LIMIT 1))",
+            ).bind(&date).bind(later).fetch_one(&pool).await.unwrap();
+            let fallback = if later {
+                HistoricalFxFallback::EarliestLater
+            } else {
+                HistoricalFxFallback::None
+            };
+            let actual =
+                select_historical_fx_rate(&pool, Currency::Usd, Currency::Eur, &date, fallback)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                actual.map(|v| v.as_scaled_i64()),
+                rate,
+                "{date}, later={later}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "release performance test with 778,000 history records"]
+async fn oldest_transaction_edit_under_one_second() {
+    let pool = test_pool().await;
+    let account = opening_fx_account(&pool, "History").await;
+    let mut assets = Vec::new();
+    for i in 0..21 {
+        let asset = create_asset(
+            &pool,
+            CreateAssetInput {
+                symbol: asset_symbol(&format!("STK{i}")),
+                name: asset_name(&format!("Stock {i}")),
+                asset_type: AssetType::Stock,
+                quote_symbol: None,
+                isin: None,
+            },
+        )
+        .await
+        .unwrap();
+        assets.push(asset);
+    }
+    let input = |i: usize| {
+        let date = if i == 0 { "2024-12-30" } else { "2024-12-31" };
+        // Keep later buys off the opening position being edited.
+        let asset = if i < 21 { assets[i] } else { assets[i - 20] };
+        let mut trade = opening_fx_input(account, asset, date, Currency::Eur);
+        if i >= 21 {
+            trade.transaction_type = AssetTransactionType::Buy;
+        }
+        trade.unit_price = asset_unit_price("1");
+        trade
+    };
+    let oldest = create_asset_transaction(&pool, input(0)).await.unwrap();
+    for i in 1..26 {
+        create_asset_transaction(&pool, input(i)).await.unwrap();
+    }
+    sqlx::raw_sql(
+        "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<679999)
+         INSERT INTO asset_price_history(asset_id,price,currency_code,recorded_at)
+         SELECT 1+i%21, 1000000, CASE WHEN i%21 < 3 THEN 'USD' ELSE 'EUR' END,
+                strftime('%Y-%m-%dT%H:%M:%SZ','2025-01-01', (i*125.0/680000)||' days') FROM n;
+         WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<97999)
+         INSERT INTO fx_rate_history(from_currency,to_currency,rate,recorded_at)
+         SELECT 'USD','EUR',1000000,
+                strftime('%Y-%m-%dT%H:%M:%SZ','2025-01-01', (i*125.0/98000)||' days') FROM n;
+         WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<124)
+         INSERT INTO portfolio_snapshots(total_value,currency_code,recorded_at)
+         SELECT 0,'EUR',date('2025-01-01',i||' days') FROM n;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut edit = input(0);
+    edit.quantity = asset_quantity("31");
+    let start = std::time::Instant::now();
+    super::update_asset_transaction(&pool, oldest.id, edit)
+        .await
+        .unwrap();
+    let elapsed = start.elapsed();
+    eprintln!("Oldest transaction edit: {elapsed:?}");
+    let snapshots = list_portfolio_snapshots(&pool, Currency::Eur)
+        .await
+        .unwrap();
+    assert_eq!(snapshots.len(), 125);
+    for snapshot in snapshots {
+        assert_eq!(snapshot.total_value, amt("631"));
+    }
+    assert!(elapsed.as_secs_f64() < 1.0, "edit took {elapsed:?}");
+}
