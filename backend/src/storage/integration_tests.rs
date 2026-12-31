@@ -3714,6 +3714,97 @@ async fn list_portfolio_snapshots_filters_by_currency() {
 }
 
 #[tokio::test]
+async fn recalculate_snapshots_preserves_negative_days_and_updates_later_days() {
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::fmt().with_test_writer().finish());
+    let pool = test_pool().await;
+    let account_id = create_account(
+        &pool,
+        CreateAccountInput {
+            name: account_name("IBKR"),
+            account_type: AccountType::Broker,
+            base_currency: Currency::Eur,
+        },
+    )
+    .await
+    .expect("account insert should succeed");
+    create_cash_movement(
+        &pool,
+        CreateCashMovementInput {
+            account_id,
+            currency: Currency::Eur,
+            amount: amt("100"),
+            date: trade_date("2025-12-05"),
+            notes: None,
+        },
+    )
+    .await
+    .unwrap();
+    let asset_id = create_asset(
+        &pool,
+        CreateAssetInput {
+            symbol: asset_symbol("ACME"),
+            name: asset_name("Acme Corp"),
+            asset_type: AssetType::Stock,
+            quote_symbol: None,
+            isin: None,
+        },
+    )
+    .await
+    .expect("asset insert should succeed");
+
+    for day in 1..=10 {
+        insert_portfolio_snapshot_if_missing(
+            &pool,
+            amt("95"),
+            Currency::Eur,
+            &format!("2025-12-{day:02}T10:00:00Z"),
+        )
+        .await
+        .unwrap();
+    }
+    let mut expected = list_portfolio_snapshots(&pool, Currency::Eur)
+        .await
+        .unwrap();
+    upsert_asset_price(
+        &pool,
+        UpsertAssetPriceInput {
+            asset_id,
+            price: asset_unit_price("9"),
+            currency: Currency::Eur,
+            as_of: "2025-12-03T00:00:00Z".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    create_asset_transaction(
+        &pool,
+        CreateAssetTransactionInput {
+            account_id,
+            asset_id,
+            transaction_type: AssetTransactionType::Buy,
+            trade_date: trade_date("2025-12-03"),
+            quantity: asset_quantity("10"),
+            unit_price: asset_unit_price("10"),
+            currency_code: Currency::Eur,
+            notes: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    for snapshot in &mut expected[4..] {
+        snapshot.total_value = amt("90");
+    }
+    assert_eq!(
+        list_portfolio_snapshots(&pool, Currency::Eur)
+            .await
+            .unwrap(),
+        expected
+    );
+}
+
+#[tokio::test]
 async fn recalculate_snapshots_preserves_unpriced_days_after_trade_changes() {
     let pool = test_pool().await;
     let account_id = create_account(
