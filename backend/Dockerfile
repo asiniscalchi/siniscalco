@@ -14,6 +14,8 @@ FROM rust:bookworm AS backend-builder
 ARG GIT_VERSION
 ENV GIT_VERSION=$GIT_VERSION
 WORKDIR /app
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install --no-self-update
 COPY backend/Cargo.toml backend/Cargo.lock backend/build.rs ./
 COPY backend/src ./src
 COPY backend/migrations ./migrations
