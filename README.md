@@ -30,11 +30,28 @@ The backend expects:
 - `PORT`
 - `DB_PATH`
 - `WEB_DIR` (defaults to `web/dist` for local runs and `/app/web` in the container; leave it pointing at a directory containing `index.html` and the Vite asset output)
+- `ALLOWED_HOSTS` (optional; see [Allowed hosts and origins](#allowed-hosts-and-origins))
 - optional market data provider keys from [`backend/.env.example`](backend/.env.example)
 
 `DB_PATH` should point to persistent storage. Do not rely on the container filesystem for SQLite durability.
 
 Stock price refresh uses Yahoo Finance by default, which requires no API key and supports Yahoo-style exchange suffixes such as `GRID.MI`. Paid providers such as Twelve Data are optional fallbacks; leave their API key variables empty to stay on the no-key path.
+
+### Allowed hosts and origins
+
+The app has no login, so it refuses requests that other websites make through your browser:
+
+- it answers only when opened as `localhost`, as an IP address, or with a host name listed in `ALLOWED_HOSTS`, on any port
+- GraphQL and MCP requests with an `Origin` header are accepted only from the app's own origin; clients that send no `Origin` (curl, MCP clients) are not affected
+- GraphQL accepts only `POST` with `Content-Type: application/json`
+
+To open the app with a host name, list it without scheme or port, separating multiple names with commas:
+
+```bash
+ALLOWED_HOSTS=nas.local,siniscalco.lan
+```
+
+A reverse proxy in front of the backend must forward the original `Host` header. Only plain `http://` origins are accepted, so the web UI does not work behind a proxy that adds HTTPS.
 
 ### Tagged image deploy with Compose
 

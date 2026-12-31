@@ -769,6 +769,7 @@ pub fn build_mcp_service(
     StreamableHttpService::new(
         move || Ok(PortfolioServer::new(pool.clone())),
         LocalSessionManager::default().into(),
+        // Host and Origin are checked for the whole app by `request_guard`.
         StreamableHttpServerConfig::default()
             .disable_allowed_hosts()
             .with_stateful_mode(false),
