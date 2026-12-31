@@ -1,6 +1,7 @@
 //! Price and exchange rate history keeps real changes only, both when a refresh
 //! writes a value and when migration 0009 cleans up rows written before that rule.
 
+use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::time::Instant;
 
@@ -498,10 +499,7 @@ async fn historical_answers(
 }
 
 /// Ids that must survive: first, last and every record that differs from the previous one.
-fn expected_survivors<S: PartialEq, V: PartialEq>(mut rows: Vec<(S, String, i64, V)>) -> Vec<i64>
-where
-    S: Ord,
-{
+fn expected_survivors<S: Ord, V: PartialEq>(mut rows: Vec<(S, String, i64, V)>) -> Vec<i64> {
     rows.sort_by(|a, b| (&a.0, &a.1, a.2).cmp(&(&b.0, &b.1, b.2)));
     let mut survivors: Vec<i64> = (0..rows.len())
         .filter(|&i| {
@@ -515,6 +513,24 @@ where
     survivors
 }
 
+/// Rows a refresh writes when fed in this order: all but copies of the latest record.
+/// Late arrivals are always written, so this can exceed what the migration keeps.
+fn expected_refresh_rows<S: Ord, V: PartialEq>(rows: &[(S, String, i64, V)]) -> usize {
+    let mut latest: BTreeMap<&S, (&String, &V)> = BTreeMap::new();
+    let mut written = 0;
+    for (series, recorded_at, _, value) in rows {
+        let previous = latest.get(series);
+        if previous.is_some_and(|(_, latest_value)| *latest_value == value) {
+            continue;
+        }
+        written += 1;
+        if previous.is_none_or(|(latest_at, _)| *latest_at <= recorded_at) {
+            latest.insert(series, (recorded_at, value));
+        }
+    }
+    written
+}
+
 fn assert_same_answers(before: &[String], after: &[String], scenario: &str) {
     assert_eq!(before.len(), after.len(), "{scenario}");
     for (before, after) in before.iter().zip(after) {
@@ -522,76 +538,86 @@ fn assert_same_answers(before: &[String], after: &[String], scenario: &str) {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn historical_answers_are_unchanged_by_deduplication() {
     // The 24h lookup depends on the current time, the others are checked on fixed days too.
+    let mut scenarios = tokio::task::JoinSet::new();
     for end in [datetime!(2026-03-01 00:00 UTC), OffsetDateTime::now_utc()] {
         for seed in 0..4 {
-            let scenario = format!("seed {seed}, end {end}");
-            let mut random = Random(seed);
-            let prices = generate_prices(&mut random, end);
-            let rates = generate_rates(&mut random, end);
-
-            let migrated = legacy_pool(in_memory()).await;
-            let refreshed = migrated_pool().await;
-            let mut assets = Vec::new();
-            for index in 0..ASSETS {
-                let symbol = format!("ASSET{index}");
-                let asset = new_asset(&migrated, &symbol).await;
-                assert_eq!(new_asset(&refreshed, &symbol).await, asset);
-                assets.push(asset);
-            }
-
-            let mut price_rows = Vec::new();
-            for row in &prices {
-                let asset = assets[row.asset];
-                let id =
-                    insert_price_row(&migrated, asset, row.price, row.currency, &row.recorded_at)
-                        .await;
-                price_rows.push((
-                    row.asset,
-                    row.recorded_at.clone(),
-                    id,
-                    (row.price, row.currency.as_str(), row.recorded_at.clone()),
-                ));
-                let price = (row.price / 1_000_000).to_string();
-                refresh_price(&refreshed, asset, &price, row.currency, &row.recorded_at).await;
-            }
-            let mut rate_rows = Vec::new();
-            for row in &rates {
-                let id = insert_rate_row(&migrated, row.currency, row.rate, &row.recorded_at).await;
-                rate_rows.push((row.currency.as_str(), row.recorded_at.clone(), id, row.rate));
-                let rate = format!("0.{:06}", row.rate);
-                refresh_rate(&refreshed, row.currency, &rate, &row.recorded_at).await;
-            }
-
-            let before = historical_answers(&migrated, &assets, end).await;
-            init_db(&migrated).await.unwrap();
-            let after = historical_answers(&migrated, &assets, end).await;
-            assert_same_answers(&before, &after, &format!("migration, {scenario}"));
-            let after = historical_answers(&refreshed, &assets, end).await;
-            assert_same_answers(&before, &after, &format!("refresh, {scenario}"));
-
-            for (table, rows, expected) in [
-                (
-                    "asset_price_history",
-                    prices.len(),
-                    expected_survivors(price_rows),
-                ),
-                (
-                    "fx_rate_history",
-                    rates.len(),
-                    expected_survivors(rate_rows),
-                ),
-            ] {
-                assert!(expected.len() < rows * 3 / 4, "{table}, {scenario}");
-                assert_eq!(ids(&migrated, table).await, expected, "{table}, {scenario}");
-                assert!(
-                    ids(&refreshed, table).await.len() <= expected.len(),
-                    "{table}, {scenario}"
-                );
-            }
+            scenarios.spawn(check_historical_answers(seed, end));
         }
+    }
+    while let Some(result) = scenarios.join_next().await {
+        result.unwrap();
+    }
+}
+
+async fn check_historical_answers(seed: u64, end: OffsetDateTime) {
+    let scenario = format!("seed {seed}, end {end}");
+    let mut random = Random(seed);
+    let prices = generate_prices(&mut random, end);
+    let rates = generate_rates(&mut random, end);
+
+    let migrated = legacy_pool(in_memory()).await;
+    let refreshed = migrated_pool().await;
+    let mut assets = Vec::new();
+    for index in 0..ASSETS {
+        let symbol = format!("ASSET{index}");
+        let asset = new_asset(&migrated, &symbol).await;
+        assert_eq!(new_asset(&refreshed, &symbol).await, asset);
+        assets.push(asset);
+    }
+
+    let mut price_rows = Vec::new();
+    for row in &prices {
+        let asset = assets[row.asset];
+        let id =
+            insert_price_row(&migrated, asset, row.price, row.currency, &row.recorded_at).await;
+        price_rows.push((
+            row.asset,
+            row.recorded_at.clone(),
+            id,
+            (row.price, row.currency.as_str(), row.recorded_at.clone()),
+        ));
+        let price = (row.price / 1_000_000).to_string();
+        refresh_price(&refreshed, asset, &price, row.currency, &row.recorded_at).await;
+    }
+    let mut rate_rows = Vec::new();
+    for row in &rates {
+        let id = insert_rate_row(&migrated, row.currency, row.rate, &row.recorded_at).await;
+        rate_rows.push((row.currency.as_str(), row.recorded_at.clone(), id, row.rate));
+        let rate = format!("0.{:06}", row.rate);
+        refresh_rate(&refreshed, row.currency, &rate, &row.recorded_at).await;
+    }
+
+    let before = historical_answers(&migrated, &assets, end).await;
+    init_db(&migrated).await.unwrap();
+    let after = historical_answers(&migrated, &assets, end).await;
+    assert_same_answers(&before, &after, &format!("migration, {scenario}"));
+    let after = historical_answers(&refreshed, &assets, end).await;
+    assert_same_answers(&before, &after, &format!("refresh, {scenario}"));
+
+    for (table, rows, refresh_rows, expected) in [
+        (
+            "asset_price_history",
+            prices.len(),
+            expected_refresh_rows(&price_rows),
+            expected_survivors(price_rows),
+        ),
+        (
+            "fx_rate_history",
+            rates.len(),
+            expected_refresh_rows(&rate_rows),
+            expected_survivors(rate_rows),
+        ),
+    ] {
+        assert!(expected.len() < rows * 3 / 4, "{table}, {scenario}");
+        assert_eq!(ids(&migrated, table).await, expected, "{table}, {scenario}");
+        assert_eq!(
+            ids(&refreshed, table).await.len(),
+            refresh_rows,
+            "{table}, {scenario}"
+        );
     }
 }
 
