@@ -3236,6 +3236,9 @@ async fn graphql_and_mcp_reject_foreign_origins() {
         "http://localhost:3000",
         "http://192.168.1.5:3000.evil.example",
         "http://192.168.1.5:3000@evil.example",
+        "http://192.168.1.5:3000/",
+        "http://192.168.1.5:3000/path",
+        "http://user@192.168.1.5:3000",
     ] {
         let headers = [("host", LAN_HOST), ("origin", origin)];
         assert_eq!(
@@ -3250,6 +3253,45 @@ async fn graphql_and_mcp_reject_foreign_origins() {
         );
     }
     assert_eq!(count_rows(&pool, "todos").await, 0);
+    assert_eq!(count_rows(&pool, "accounts").await, 0);
+}
+
+#[tokio::test]
+async fn origins_with_an_invalid_port_do_not_match_the_default_port() {
+    let pool = test_pool().await;
+    let app = build_router(pool.clone());
+
+    for origin in [
+        "http://192.168.1.5:99999",
+        "http://192.168.1.5:abc",
+        "http://192.168.1.5:+80",
+        "http://192.168.1.5:",
+    ] {
+        let headers = [("host", "192.168.1.5"), ("origin", origin)];
+        let status = post_graphql(&app, &headers).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "graphql {origin}");
+        let status = post_mcp(&app, &headers).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "mcp {origin}");
+    }
+    assert_eq!(count_rows(&pool, "todos").await, 0);
+    assert_eq!(count_rows(&pool, "accounts").await, 0);
+}
+
+#[tokio::test]
+async fn mcp_path_variants_reject_foreign_origins() {
+    let pool = test_pool().await;
+    let app = build_router(pool.clone());
+    let headers = [
+        ("host", LAN_HOST),
+        ("content-type", "application/json"),
+        ("accept", "application/json, text/event-stream"),
+        ("origin", "https://evil.example"),
+    ];
+
+    for uri in ["/mcp", "/mcp/", "/mcp/x"] {
+        let status = send(&app, "POST", uri, &headers, MCP_CREATE_ACCOUNT).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+    }
     assert_eq!(count_rows(&pool, "accounts").await, 0);
 }
 
@@ -3307,6 +3349,66 @@ async fn unknown_host_names_are_refused_on_the_whole_app() {
     }
     assert_eq!(count_rows(&pool, "todos").await, 0);
     assert_eq!(count_rows(&pool, "accounts").await, 0);
+}
+
+#[tokio::test]
+async fn ambiguous_hosts_are_refused_on_the_whole_app() {
+    let app = build_app_with_allowed_hosts(test_pool().await, &["nas.local"]);
+
+    for hosts in [
+        &["localhost", "localhost"][..],
+        &["localhost", "evil.example"],
+        &["user@localhost"],
+        &["user:password@localhost:3000"],
+        &["user@nas.local"],
+        &["localhost:99999"],
+        &["localhost:abc"],
+        &["localhost:+80"],
+        &["localhost:"],
+        &["[::1]:99999"],
+        &["localhost:3000/path"],
+    ] {
+        let headers: Vec<_> = hosts.iter().map(|host| ("host", *host)).collect();
+        for uri in ["/", "/api/health", "/api/config", "/mcp"] {
+            let status = send(&app, "GET", uri, &headers, "").await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{hosts:?} {uri}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn absolute_form_uris_must_also_have_an_allowed_host() {
+    let app = build_router(test_pool().await);
+
+    for (authority, expected) in [
+        ("evil.example", StatusCode::FORBIDDEN),
+        ("user@localhost:3000", StatusCode::FORBIDDEN),
+        ("localhost:99999", StatusCode::FORBIDDEN),
+        ("localhost:3000", StatusCode::OK),
+    ] {
+        let uri = format!("http://{authority}/api/health");
+        for headers in [&[("host", "localhost:3000")][..], &[]] {
+            let status = send(&app, "GET", &uri, headers, "").await;
+            assert_eq!(status, expected, "{uri} {headers:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn http_1_0_health_check_is_accepted() {
+    let request = Request::builder()
+        .version(axum::http::Version::HTTP_10)
+        .uri("/api/health")
+        .header("host", "localhost")
+        .body(Body::empty())
+        .unwrap();
+
+    let response = build_router(test_pool().await)
+        .oneshot(request)
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -3373,6 +3475,51 @@ impl std::io::Write for LogBuffer {
     }
 }
 
+impl LogBuffer {
+    fn contents(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+fn capture_logs() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
+    let logs = LogBuffer::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter(crate::default_log_filter())
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    (logs, tracing::subscriber::set_default(subscriber))
+}
+
+#[tokio::test]
+async fn unusable_allowed_hosts_are_reported_at_startup() {
+    let unusable = [
+        "http://nas.local",
+        "nas.local:3000",
+        "nas.local/app",
+        "nas local",
+        "user@nas.local",
+        "*.local",
+    ];
+    let hosts = [&unusable[..], &["good.local"]].concat();
+    let pool = test_pool().await;
+    // Reach the log statement once before subscribing, as explained in the test below.
+    let _ = build_app_with_allowed_hosts(pool.clone(), &hosts);
+
+    let (logs, _guard) = capture_logs();
+    let app = build_app_with_allowed_hosts(pool, &hosts);
+
+    let logs = logs.contents();
+    assert_eq!(logs.matches("WARN").count(), unusable.len(), "{logs}");
+    for entry in unusable {
+        assert!(logs.contains(&format!("entry={entry:?}")), "{logs}");
+    }
+    assert!(logs.contains("without scheme, port or path"), "{logs}");
+    let status = send(&app, "GET", "/api/health", &[("host", "good.local")], "").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn rejections_are_logged_without_request_contents() {
     let app = build_router(test_pool().await);
@@ -3381,14 +3528,7 @@ async fn rejections_are_logged_without_request_contents() {
     // subscriber below refreshes the cache.
     post_graphql(&app, &[("host", "evil.example")]).await;
 
-    let logs = LogBuffer::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_env_filter(crate::default_log_filter())
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let (logs, _guard) = capture_logs();
 
     let host = ("host", LAN_HOST);
     let text = ("content-type", "text/plain");
@@ -3398,7 +3538,7 @@ async fn rejections_are_logged_without_request_contents() {
     let uri = "/api/graphql?query=secret-marker";
     send(&app, "GET", uri, &[host], "").await;
 
-    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let logs = logs.contents();
     assert_eq!(logs.matches("rejected request").count(), 4, "{logs}");
     assert!(logs.contains("evil.example"), "{logs}");
     assert!(logs.contains("https://foreign.example"), "{logs}");
