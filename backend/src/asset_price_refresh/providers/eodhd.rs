@@ -46,6 +46,7 @@ pub async fn fetch_eodhd_quote(
     api_key: &str,
     symbol: &str,
 ) -> Result<AssetQuote, AssetPriceRefreshError> {
+    let currency = super::currency_from_symbol(symbol)?;
     let url = format!(
         "{}/api/real-time/{}",
         base_url.trim_end_matches('/'),
@@ -74,7 +75,7 @@ pub async fn fetch_eodhd_quote(
 
     Ok(AssetQuote {
         price,
-        currency: super::currency_from_symbol(symbol),
+        currency,
         as_of,
     })
 }

@@ -50,6 +50,7 @@ pub async fn fetch_polygon_quote(
     api_key: &str,
     symbol: &str,
 ) -> Result<AssetQuote, AssetPriceRefreshError> {
+    let currency = super::currency_from_symbol(symbol)?;
     let url = format!(
         "{}/v2/aggs/ticker/{}/prev",
         base_url.trim_end_matches('/'),
@@ -83,7 +84,7 @@ pub async fn fetch_polygon_quote(
 
     Ok(AssetQuote {
         price,
-        currency: super::currency_from_symbol(symbol),
+        currency,
         as_of,
     })
 }

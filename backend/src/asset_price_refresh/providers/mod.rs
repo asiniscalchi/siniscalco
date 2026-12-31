@@ -65,23 +65,49 @@ pub trait QuoteProvider: Send + Sync {
     ) -> Result<AssetQuote, AssetPriceRefreshError>;
 }
 
+/// Parses a currency code returned by a provider. Codes are case-sensitive:
+/// `GBP` is pounds, `GBp` is pence.
+fn parse_quote_currency(
+    code: Option<&str>,
+    symbol: &str,
+) -> Result<Currency, AssetPriceRefreshError> {
+    let code = code.ok_or_else(|| {
+        AssetPriceRefreshError::Provider(format!(
+            "asset price refresh failed: provider response missing currency for symbol {symbol}"
+        ))
+    })?;
+
+    Currency::try_from(code).map_err(|_| {
+        AssetPriceRefreshError::Provider(format!(
+            "asset price refresh failed: unsupported currency {code} for symbol {symbol}"
+        ))
+    })
+}
+
 /// Infers the price currency from the exchange suffix in a symbol.
 /// For example, `GRID.MI` → EUR (Borsa Italiana), `VOD.L` → GBP (London).
-/// Falls back to USD for US symbols and unknown suffixes.
-fn currency_from_symbol(symbol: &str) -> Currency {
-    let suffix = match symbol.rsplit_once('.') {
-        Some((_, s)) => s,
-        None => return Currency::Usd,
+/// Only symbols recognised as US ones are USD; any other suffix is refused.
+fn currency_from_symbol(symbol: &str) -> Result<Currency, AssetPriceRefreshError> {
+    let Some((_, suffix)) = symbol.rsplit_once('.') else {
+        return Ok(Currency::Usd);
     };
-    match suffix {
+    let suffix = suffix.to_ascii_uppercase();
+    match suffix.as_str() {
         // EUR exchanges
-        "MI" | "AS" | "PA" | "DE" | "F" | "BE" | "IR" | "HE" | "LS" | "VI" | "AT" => Currency::Eur,
+        "MI" | "AS" | "PA" | "DE" | "F" | "BE" | "IR" | "HE" | "LS" | "VI" | "AT" => {
+            Ok(Currency::Eur)
+        }
         // GBP exchanges
-        "L" | "IL" => Currency::Gbp,
+        "L" | "IL" => Ok(Currency::Gbp),
         // CHF exchanges
-        "SW" | "VX" => Currency::Chf,
-        // USD exchanges and fallback
-        _ => Currency::Usd,
+        "SW" | "VX" => Ok(Currency::Chf),
+        // US listings and warrants
+        "US" | "WS" => Ok(Currency::Usd),
+        // US share classes (e.g. `BRK.B`), except Tokyo (`.T`) and TSX Venture (`.V`)
+        class if class.len() == 1 && !matches!(class, "T" | "V") => Ok(Currency::Usd),
+        _ => Err(AssetPriceRefreshError::Provider(format!(
+            "asset price refresh failed: no supported currency known for exchange suffix .{suffix} of symbol {symbol}"
+        ))),
     }
 }
 
@@ -183,35 +209,35 @@ mod tests {
 
     #[test]
     fn currency_from_symbol_infers_eur_for_italian_exchange() {
-        assert_eq!(currency_from_symbol("GRID.MI"), Currency::Eur);
+        assert_eq!(currency_from_symbol("GRID.MI").unwrap(), Currency::Eur);
     }
 
     #[test]
     fn currency_from_symbol_infers_eur_for_other_european_exchanges() {
-        assert_eq!(currency_from_symbol("ASML.AS"), Currency::Eur);
-        assert_eq!(currency_from_symbol("AIR.PA"), Currency::Eur);
-        assert_eq!(currency_from_symbol("SAP.DE"), Currency::Eur);
+        assert_eq!(currency_from_symbol("ASML.AS").unwrap(), Currency::Eur);
+        assert_eq!(currency_from_symbol("AIR.PA").unwrap(), Currency::Eur);
+        assert_eq!(currency_from_symbol("SAP.DE").unwrap(), Currency::Eur);
     }
 
     #[test]
     fn currency_from_symbol_infers_gbp_for_london() {
-        assert_eq!(currency_from_symbol("VOD.L"), Currency::Gbp);
+        assert_eq!(currency_from_symbol("VOD.L").unwrap(), Currency::Gbp);
     }
 
     #[test]
     fn currency_from_symbol_infers_chf_for_swiss() {
-        assert_eq!(currency_from_symbol("NESN.SW"), Currency::Chf);
-        assert_eq!(currency_from_symbol("NOVN.VX"), Currency::Chf);
+        assert_eq!(currency_from_symbol("NESN.SW").unwrap(), Currency::Chf);
+        assert_eq!(currency_from_symbol("NOVN.VX").unwrap(), Currency::Chf);
     }
 
     #[test]
     fn currency_from_symbol_defaults_to_usd_for_us_symbols() {
-        assert_eq!(currency_from_symbol("AAPL"), Currency::Usd);
-        assert_eq!(currency_from_symbol("AAPL.US"), Currency::Usd);
+        assert_eq!(currency_from_symbol("AAPL").unwrap(), Currency::Usd);
+        assert_eq!(currency_from_symbol("AAPL.US").unwrap(), Currency::Usd);
     }
 
     #[test]
-    fn currency_from_symbol_defaults_to_usd_for_unknown_suffix() {
-        assert_eq!(currency_from_symbol("STOCK.XX"), Currency::Usd);
+    fn currency_from_symbol_refuses_unknown_suffix() {
+        assert!(currency_from_symbol("STOCK.XX").is_err());
     }
 }
