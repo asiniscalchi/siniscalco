@@ -11,7 +11,8 @@ use super::*;
 use crate::PRODUCT_BASE_CURRENCY;
 use crate::storage::{
     AccountId, AccountName, AccountType, AssetId, AssetName, AssetSymbol, AssetType,
-    CreateAccountInput, CreateAssetInput, Currency,
+    AssetUnitPrice, CreateAccountInput, CreateAssetInput, Currency, UpsertAssetPriceInput,
+    upsert_asset_price,
 };
 use crate::{init_db, storage::create_account, storage::create_asset};
 
@@ -283,6 +284,60 @@ async fn read_resource_returns_asset_json() {
     assert_eq!(parsed["symbol"], "AAPL");
     assert_eq!(parsed["name"], "Apple Inc.");
     assert_eq!(parsed["isin"], "US0378331005");
+}
+
+#[tokio::test]
+async fn resources_report_the_average_cost_of_shares_still_held() {
+    let pool = test_pool().await;
+    let account_id = seed_account(&pool, "Broker").await;
+    let asset_id = seed_asset(&pool, "VWCE").await;
+    upsert_asset_price(
+        &pool,
+        UpsertAssetPriceInput {
+            asset_id: AssetId::try_from(asset_id).unwrap(),
+            price: AssetUnitPrice::try_from("100").unwrap(),
+            currency: Currency::Eur,
+            as_of: "2026-01-05T00:00:00Z".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 10 @ 100, sold in full, then 10 @ 200
+    seed_opening_transaction(&pool, account_id, asset_id).await;
+    let server = PortfolioServer::new(pool);
+    for (transaction_type, trade_date, unit_price) in
+        [("SELL", "2026-01-03", "100"), ("BUY", "2026-01-04", "200")]
+    {
+        let result = server
+            .create_transaction(Parameters(CreateTransactionArgs {
+                account_id,
+                asset_id,
+                transaction_type: transaction_type.to_string(),
+                trade_date: trade_date.to_string(),
+                quantity: "10".to_string(),
+                unit_price: unit_price.to_string(),
+                currency_code: "EUR".to_string(),
+                notes: None,
+            }))
+            .await;
+        assert!(!result.is_error.unwrap_or(false), "{}", text_of(&result));
+    }
+
+    let mut payloads = Vec::new();
+    for uri in [
+        format!("asset://{asset_id}"),
+        "portfolio://summary".to_string(),
+    ] {
+        let result = server.read_resource_by_uri(&uri).await.unwrap();
+        let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] else {
+            panic!("expected text contents");
+        };
+        payloads.push(serde_json::from_str::<serde_json::Value>(text).unwrap());
+    }
+    assert_eq!(payloads[0]["avg_cost_basis"], "200");
+    assert_eq!(payloads[0]["avg_cost_basis_currency"], "EUR");
+    assert_eq!(payloads[1]["total_gain_amount"], "-1000");
 }
 
 #[tokio::test]
