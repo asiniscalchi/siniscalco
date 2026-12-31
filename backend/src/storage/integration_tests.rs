@@ -4128,6 +4128,477 @@ async fn fx_rate_history_migration_backfills_existing_fx_rates() {
     assert_eq!(history_rate, Some(fx_rate("0.500000").as_scaled_i64()));
 }
 
+// ── Average cost of the shares still held ─────────────────────────────────────
+
+/// (type, trade date, quantity, unit price, currency), in recording order.
+type Trade<'a> = (AssetTransactionType, &'a str, &'a str, &'a str, Currency);
+
+async fn average_cost_account(pool: &sqlx::SqlitePool, name: &str) -> AccountId {
+    let account_id = create_account(
+        pool,
+        CreateAccountInput {
+            name: account_name(name),
+            account_type: AccountType::Broker,
+            base_currency: Currency::Eur,
+        },
+    )
+    .await
+    .expect("account insert should succeed");
+    seed_balance(pool, account_id, Currency::Eur, amt("1000000")).await;
+    account_id
+}
+
+async fn average_cost_asset(pool: &sqlx::SqlitePool, price: &str) -> AssetId {
+    let asset_id = create_asset(
+        pool,
+        CreateAssetInput {
+            symbol: asset_symbol("AAPL"),
+            name: asset_name("Apple Inc."),
+            asset_type: AssetType::Stock,
+            quote_symbol: None,
+            isin: None,
+        },
+    )
+    .await
+    .expect("asset insert should succeed");
+    upsert_asset_price(
+        pool,
+        UpsertAssetPriceInput {
+            asset_id,
+            price: asset_unit_price(price),
+            currency: Currency::Eur,
+            as_of: "2024-12-31T00:00:00Z".to_string(),
+        },
+    )
+    .await
+    .expect("price insert should succeed");
+    asset_id
+}
+
+async fn record_trades(
+    pool: &sqlx::SqlitePool,
+    account_id: AccountId,
+    asset_id: AssetId,
+    trades: &[Trade<'_>],
+) {
+    for (transaction_type, date, quantity, unit_price, currency_code) in trades {
+        create_asset_transaction(
+            pool,
+            CreateAssetTransactionInput {
+                account_id,
+                asset_id,
+                transaction_type: *transaction_type,
+                trade_date: trade_date(date),
+                quantity: asset_quantity(quantity),
+                unit_price: asset_unit_price(unit_price),
+                currency_code: *currency_code,
+                notes: None,
+            },
+        )
+        .await
+        .expect("trade insert should succeed");
+    }
+}
+
+/// Average cost of the only asset, checking that the list and the single asset agree.
+async fn average_cost(
+    pool: &sqlx::SqlitePool,
+    asset_id: AssetId,
+) -> Option<(AssetUnitPrice, Currency)> {
+    let asset = super::get_asset(pool, asset_id)
+        .await
+        .expect("asset should load");
+    let listed = list_assets(pool).await.expect("asset list should succeed");
+    let average = asset.avg_cost_basis.zip(asset.avg_cost_basis_currency);
+
+    assert_eq!(
+        asset.avg_cost_basis.is_some(),
+        asset.avg_cost_basis_currency.is_some()
+    );
+    assert_eq!(listed, vec![asset]);
+    average
+}
+
+async fn total_gain_in_eur(pool: &sqlx::SqlitePool) -> Option<Amount> {
+    super::get_portfolio_summary(pool, Currency::Eur)
+        .await
+        .expect("portfolio summary should succeed")
+        .total_gain_amount
+}
+
+async fn set_usd_to_eur(pool: &sqlx::SqlitePool, rate: &str) {
+    upsert_fx_rate(
+        pool,
+        UpsertFxRateInput {
+            from_currency: Currency::Usd,
+            to_currency: Currency::Eur,
+            rate: fx_rate(rate),
+        },
+    )
+    .await
+    .expect("fx rate upsert should succeed");
+}
+
+#[tokio::test]
+async fn average_cost_restarts_after_position_is_closed() {
+    use AssetTransactionType::{Buy, Opening, Sell};
+
+    for first in [Buy, Opening] {
+        let pool = test_pool().await;
+        let account = average_cost_account(&pool, "Broker").await;
+        let asset = average_cost_asset(&pool, "100").await;
+        record_trades(
+            &pool,
+            account,
+            asset,
+            &[
+                (first, "2024-01-01", "10", "100", Currency::Eur),
+                (Sell, "2024-02-01", "10", "120", Currency::Eur),
+                (Buy, "2024-03-01", "10", "200", Currency::Eur),
+            ],
+        )
+        .await;
+
+        assert_eq!(
+            average_cost(&pool, asset).await,
+            Some((asset_unit_price("200"), Currency::Eur))
+        );
+        assert_eq!(total_gain_in_eur(&pool).await, Some(amt("-1000")));
+    }
+}
+
+#[tokio::test]
+async fn partial_sale_reduces_cost_in_proportion() {
+    use AssetTransactionType::{Buy, Sell};
+    let pool = test_pool().await;
+    let account = average_cost_account(&pool, "Broker").await;
+    let asset = average_cost_asset(&pool, "100").await;
+    record_trades(
+        &pool,
+        account,
+        asset,
+        &[
+            (Buy, "2024-01-01", "10", "100", Currency::Eur),
+            (Sell, "2024-02-01", "5", "300", Currency::Eur),
+        ],
+    )
+    .await;
+    assert_eq!(
+        average_cost(&pool, asset).await,
+        Some((asset_unit_price("100"), Currency::Eur))
+    );
+
+    record_trades(
+        &pool,
+        account,
+        asset,
+        &[(Buy, "2024-03-01", "5", "200", Currency::Eur)],
+    )
+    .await;
+    assert_eq!(
+        average_cost(&pool, asset).await,
+        Some((asset_unit_price("150"), Currency::Eur))
+    );
+    assert_eq!(total_gain_in_eur(&pool).await, Some(amt("-500")));
+}
+
+#[tokio::test]
+async fn average_cost_without_sales_keeps_existing_rounding() {
+    use AssetTransactionType::{Buy, Opening};
+    let pool = test_pool().await;
+    let account = average_cost_account(&pool, "Broker").await;
+    let asset = average_cost_asset(&pool, "110").await;
+    record_trades(
+        &pool,
+        account,
+        asset,
+        &[
+            (Opening, "2024-01-01", "1", "100", Currency::Eur),
+            (Buy, "2024-02-01", "2", "101", Currency::Eur),
+        ],
+    )
+    .await;
+
+    // 302 / 3: the asset average is cut at 6 decimals, the portfolio one is rounded.
+    assert_eq!(
+        average_cost(&pool, asset).await,
+        Some((asset_unit_price("100.666666"), Currency::Eur))
+    );
+    assert_eq!(total_gain_in_eur(&pool).await, Some(amt("27.999999")));
+}
+
+#[tokio::test]
+async fn trades_apply_by_trade_date_then_recording_order() {
+    use AssetTransactionType::{Buy, Sell};
+    let by_date = [
+        (Buy, "2024-03-01", "10", "200", Currency::Eur),
+        (Buy, "2024-01-01", "10", "100", Currency::Eur),
+        (Sell, "2024-02-01", "10", "100", Currency::Eur),
+    ];
+    let same_day = [
+        (Buy, "2024-01-01", "10", "100", Currency::Eur),
+        (Sell, "2024-01-01", "10", "100", Currency::Eur),
+        (Buy, "2024-01-01", "10", "200", Currency::Eur),
+    ];
+
+    for trades in [by_date, same_day] {
+        let pool = test_pool().await;
+        let account = average_cost_account(&pool, "Broker").await;
+        let asset = average_cost_asset(&pool, "100").await;
+        record_trades(&pool, account, asset, &trades).await;
+
+        assert_eq!(
+            average_cost(&pool, asset).await,
+            Some((asset_unit_price("200"), Currency::Eur))
+        );
+        assert_eq!(total_gain_in_eur(&pool).await, Some(amt("-1000")));
+    }
+}
+
+#[tokio::test]
+async fn sale_in_one_account_leaves_the_other_average_unchanged() {
+    use AssetTransactionType::{Buy, Sell};
+    let pool = test_pool().await;
+    let account_a = average_cost_account(&pool, "Broker A").await;
+    let account_b = average_cost_account(&pool, "Broker B").await;
+    let asset = average_cost_asset(&pool, "100").await;
+    record_trades(
+        &pool,
+        account_a,
+        asset,
+        &[
+            (Buy, "2024-01-01", "10", "100", Currency::Eur),
+            (Sell, "2024-03-01", "5", "100", Currency::Eur),
+        ],
+    )
+    .await;
+    record_trades(
+        &pool,
+        account_b,
+        asset,
+        &[(Buy, "2024-02-01", "10", "200", Currency::Eur)],
+    )
+    .await;
+
+    // (5 * 100 + 10 * 200) / 15
+    assert_eq!(
+        average_cost(&pool, asset).await,
+        Some((asset_unit_price("166.666666"), Currency::Eur))
+    );
+    // Account A is flat at 100, account B loses 100 on each of its 10 shares.
+    assert_eq!(total_gain_in_eur(&pool).await, Some(amt("-1000")));
+
+    record_trades(
+        &pool,
+        account_a,
+        asset,
+        &[(Sell, "2024-04-01", "5", "100", Currency::Eur)],
+    )
+    .await;
+    assert_eq!(
+        average_cost(&pool, asset).await,
+        Some((asset_unit_price("200"), Currency::Eur))
+    );
+    assert_eq!(total_gain_in_eur(&pool).await, Some(amt("-1000")));
+}
+
+#[tokio::test]
+async fn closed_position_in_another_currency_does_not_hide_the_average() {
+    use AssetTransactionType::{Buy, Sell};
+    let pool = test_pool().await;
+    let account_a = average_cost_account(&pool, "Broker A").await;
+    let account_b = average_cost_account(&pool, "Broker B").await;
+    let asset = average_cost_asset(&pool, "100").await;
+    set_usd_to_eur(&pool, "0.9").await;
+
+    // Closed in both accounts, then bought again in EUR in the first one.
+    let closed = [
+        (Buy, "2024-01-01", "10", "100", Currency::Usd),
+        (Sell, "2024-02-01", "10", "100", Currency::Usd),
+    ];
+    record_trades(&pool, account_a, asset, &closed).await;
+    record_trades(&pool, account_b, asset, &closed).await;
+    record_trades(
+        &pool,
+        account_a,
+        asset,
+        &[(Buy, "2024-03-01", "10", "200", Currency::Eur)],
+    )
+    .await;
+
+    assert_eq!(
+        average_cost(&pool, asset).await,
+        Some((asset_unit_price("200"), Currency::Eur))
+    );
+    assert_eq!(total_gain_in_eur(&pool).await, Some(amt("-1000")));
+}
+
+#[tokio::test]
+async fn mixed_currency_position_keeps_stored_rates_for_the_portfolio_gain() {
+    use AssetTransactionType::{Buy, Sell};
+    let pool = test_pool().await;
+    let account = average_cost_account(&pool, "Broker").await;
+    let asset = average_cost_asset(&pool, "120").await;
+    set_usd_to_eur(&pool, "0.9").await;
+    record_trades(
+        &pool,
+        account,
+        asset,
+        &[
+            (Buy, "2024-01-01", "10", "100", Currency::Usd),
+            (Sell, "2024-02-01", "5", "100", Currency::Usd),
+            (Buy, "2024-03-01", "5", "110", Currency::Eur),
+        ],
+    )
+    .await;
+    set_usd_to_eur(&pool, "0.5").await;
+
+    assert_eq!(average_cost(&pool, asset).await, None);
+    // Cost at the stored rates: 5 * 100 * 0.9 + 5 * 110 = 1000; value 1200.
+    assert_eq!(total_gain_in_eur(&pool).await, Some(amt("200")));
+}
+
+#[tokio::test]
+async fn open_positions_in_different_currencies_have_no_asset_average() {
+    use AssetTransactionType::Buy;
+    let pool = test_pool().await;
+    let account_a = average_cost_account(&pool, "Broker A").await;
+    let account_b = average_cost_account(&pool, "Broker B").await;
+    let asset = average_cost_asset(&pool, "100").await;
+    set_usd_to_eur(&pool, "0.9").await;
+    for (account, currency) in [(account_a, Currency::Usd), (account_b, Currency::Eur)] {
+        record_trades(
+            &pool,
+            account,
+            asset,
+            &[(Buy, "2024-01-01", "10", "100", currency)],
+        )
+        .await;
+    }
+
+    assert_eq!(average_cost(&pool, asset).await, None);
+    assert_eq!(total_gain_in_eur(&pool).await, Some(amt("100")));
+}
+
+#[tokio::test]
+async fn fully_sold_asset_has_no_average_cost_and_no_gain() {
+    use AssetTransactionType::{Buy, Sell};
+    let pool = test_pool().await;
+    let account = average_cost_account(&pool, "Broker").await;
+    let asset_id = average_cost_asset(&pool, "100").await;
+    record_trades(
+        &pool,
+        account,
+        asset_id,
+        &[
+            (Buy, "2024-01-01", "10", "50", Currency::Eur),
+            (Sell, "2024-02-01", "10", "100", Currency::Eur),
+        ],
+    )
+    .await;
+
+    assert_eq!(average_cost(&pool, asset_id).await, None);
+    let asset = super::get_asset(&pool, asset_id).await.unwrap();
+    assert_eq!(
+        super::convert_asset_total_cost_basis_in_currency(&pool, &asset, Currency::Eur)
+            .await
+            .unwrap(),
+        None
+    );
+    // Nothing is held, so the asset adds nothing to the portfolio gain.
+    assert_eq!(total_gain_in_eur(&pool).await, Some(amt("0")));
+}
+
+#[tokio::test]
+async fn sale_dated_before_its_purchase_is_covered_by_the_next_purchase() {
+    use AssetTransactionType::{Buy, Sell};
+    let pool = test_pool().await;
+    let account = average_cost_account(&pool, "Broker").await;
+    let asset = average_cost_asset(&pool, "100").await;
+    record_trades(
+        &pool,
+        account,
+        asset,
+        &[
+            (Buy, "2024-02-01", "10", "100", Currency::Eur),
+            (Sell, "2024-01-01", "4", "100", Currency::Eur),
+            (Buy, "2024-03-01", "4", "200", Currency::Eur),
+        ],
+    )
+    .await;
+
+    // 4 of the first 10 shares cover the early sale: (6 * 100 + 4 * 200) / 10
+    assert_eq!(
+        average_cost(&pool, asset).await,
+        Some((asset_unit_price("140"), Currency::Eur))
+    );
+    assert_eq!(total_gain_in_eur(&pool).await, Some(amt("-400")));
+
+    // With as many early sales as purchases, nothing is held at the end.
+    record_trades(
+        &pool,
+        account,
+        asset,
+        &[(Sell, "2024-01-01", "10", "100", Currency::Eur)],
+    )
+    .await;
+    assert_eq!(average_cost(&pool, asset).await, None);
+    assert_eq!(total_gain_in_eur(&pool).await, Some(amt("0")));
+}
+
+#[tokio::test]
+async fn average_cost_does_not_drift_after_repeated_partial_sales() {
+    use AssetTransactionType::{Buy, Sell};
+    let pool = test_pool().await;
+    let account = average_cost_account(&pool, "Broker").await;
+    let asset = average_cost_asset(&pool, "100").await;
+    // 6 shares cost 604 (average 100.666...). After the sales 3 are left at 302,
+    // so one more at 102 makes exactly 404 / 4.
+    record_trades(
+        &pool,
+        account,
+        asset,
+        &[
+            (Buy, "2024-01-01", "2", "100", Currency::Eur),
+            (Buy, "2024-01-02", "4", "101", Currency::Eur),
+            (Sell, "2024-02-01", "1", "100", Currency::Eur),
+            (Sell, "2024-02-02", "2", "100", Currency::Eur),
+            (Buy, "2024-03-01", "1", "102", Currency::Eur),
+        ],
+    )
+    .await;
+
+    assert_eq!(
+        average_cost(&pool, asset).await,
+        Some((asset_unit_price("101"), Currency::Eur))
+    );
+    assert_eq!(total_gain_in_eur(&pool).await, Some(amt("-4")));
+}
+
+#[tokio::test]
+async fn partial_sale_of_maximum_quantity_does_not_overflow() {
+    use AssetTransactionType::{Opening, Sell};
+    let pool = test_pool().await;
+    let account = average_cost_account(&pool, "Broker").await;
+    let asset = average_cost_asset(&pool, "0").await;
+    let (quantity, price) = ("9223372036854.775807", "9000000000000");
+    record_trades(
+        &pool,
+        account,
+        asset,
+        &[
+            (Opening, "2024-01-01", quantity, price, Currency::Eur),
+            (Sell, "2024-02-01", "1", "0", Currency::Eur),
+        ],
+    )
+    .await;
+
+    assert_eq!(
+        average_cost(&pool, asset).await,
+        Some((asset_unit_price(price), Currency::Eur))
+    );
+}
+
 #[tokio::test]
 async fn todos_can_be_created_listed_completed_and_deleted() {
     let pool = test_pool().await;

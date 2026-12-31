@@ -524,6 +524,84 @@ async fn asset_avg_cost_basis_is_null_when_bought_in_multiple_currencies() {
 }
 
 #[tokio::test]
+async fn asset_list_single_asset_and_portfolio_agree_after_rebuying() {
+    let pool = test_pool().await;
+    let account_id = create_account(
+        &pool,
+        CreateAccountInput {
+            name: account_name("Broker"),
+            account_type: AccountType::Broker,
+            base_currency: Currency::Eur,
+        },
+    )
+    .await
+    .expect("account insert should succeed");
+    let asset_id = create_asset(
+        &pool,
+        CreateAssetInput {
+            symbol: asset_symbol("AAPL"),
+            name: asset_name("Apple Inc."),
+            asset_type: AssetType::Stock,
+            quote_symbol: None,
+            isin: None,
+        },
+    )
+    .await
+    .expect("asset insert should succeed");
+    seed_balance(&pool, account_id, Currency::Eur, amt("10000")).await;
+    upsert_asset_price(
+        &pool,
+        UpsertAssetPriceInput {
+            asset_id,
+            price: AssetUnitPrice::try_from("100").unwrap(),
+            currency: Currency::Eur,
+            as_of: "2024-12-31T00:00:00Z".to_string(),
+        },
+    )
+    .await
+    .expect("price insert should succeed");
+    for (transaction_type, date, price) in [
+        (AssetTransactionType::Buy, "2024-01-01", "100"),
+        (AssetTransactionType::Sell, "2024-02-01", "100"),
+        (AssetTransactionType::Buy, "2024-03-01", "200"),
+    ] {
+        create_asset_transaction(
+            &pool,
+            CreateAssetTransactionInput {
+                account_id,
+                asset_id,
+                transaction_type,
+                trade_date: trade_date(date),
+                quantity: AssetQuantity::try_from("10").unwrap(),
+                unit_price: AssetUnitPrice::try_from(price).unwrap(),
+                currency_code: Currency::Eur,
+                notes: None,
+            },
+        )
+        .await
+        .expect("transaction insert should succeed");
+    }
+
+    let app = build_app_with_fx_status(pool, FxRefreshAvailability::Available, None);
+    let json = gql(
+        app,
+        "{ assets { avgCostBasis convertedTotalValue convertedTotalCostBasis } \
+         asset(id: 1) { avgCostBasis convertedTotalValue convertedTotalCostBasis } \
+         portfolio { totalGainAmount } }",
+    )
+    .await;
+
+    let expected = json!({
+        "avgCostBasis": "200.000000",
+        "convertedTotalValue": "1000.000000",
+        "convertedTotalCostBasis": "2000.000000",
+    });
+    assert_eq!(json["data"]["assets"][0], expected);
+    assert_eq!(json["data"]["asset"], expected);
+    assert_eq!(json["data"]["portfolio"]["totalGainAmount"], "-1000.000000");
+}
+
+#[tokio::test]
 async fn asset_query_returns_converted_total_value_in_eur() {
     let pool = test_pool().await;
 
