@@ -540,7 +540,9 @@ impl PortfolioServer {
         }
     }
 
-    #[tool(description = "Delete a transfer by id and reverse both cash entries.")]
+    #[tool(
+        description = "Delete a transfer by id and reverse both cash entries. Find the id in the transfers list of either account resource (account://{id})."
+    )]
     async fn delete_transfer(
         &self,
         Parameters(args): Parameters<DeleteByIdArgs>,
