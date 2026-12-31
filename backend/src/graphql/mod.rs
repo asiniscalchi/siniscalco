@@ -24,7 +24,9 @@ use query::QueryRoot;
 
 use crate::{
     AssetPriceRefreshConfig, SharedFxRefreshStatus,
-    request_guard::{require_json_post, require_known_host, require_same_origin},
+    request_guard::{
+        require_json_post, require_known_host, require_same_origin, warn_about_unusable_hosts,
+    },
 };
 
 pub type AppSchema = Schema<QueryRoot, MutationRoot, EmptySubscription>;
@@ -116,6 +118,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
         router = router.fallback(spa_fallback);
     }
 
+    warn_about_unusable_hosts(&state.allowed_hosts);
     let allowed_hosts: Arc<[String]> = state.allowed_hosts.clone().into();
     router
         .layer(from_fn_with_state(allowed_hosts, require_known_host))
