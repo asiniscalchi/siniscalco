@@ -66,7 +66,11 @@ pub(crate) async fn get_historical_asset_price(
         r#"
         SELECT price, currency_code
         FROM asset_price_history
-        WHERE asset_id = ? AND date(recorded_at) <= date(?)
+        WHERE asset_id = ?1
+          -- An offset can put tomorrow's local timestamp in today's UTC day.
+          -- Seek past tomorrow, then let SQLite decide the exact UTC date.
+          AND recorded_at < coalesce(date(?2, '+2 days'), '9999-12-31Z')
+          AND date(recorded_at) <= date(?2)
         ORDER BY recorded_at DESC
         LIMIT 1
         "#,

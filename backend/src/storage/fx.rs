@@ -284,12 +284,16 @@ where
     let rate = sqlx::query_scalar::<_, Option<i64>>(
         r#"
         SELECT COALESCE(
+            -- Include the adjacent local day for offsets crossing UTC midnight.
+            -- Keep date() as the exact filter in both index ranges.
             (SELECT rate FROM fx_rate_history
              WHERE from_currency = ?1 AND to_currency = ?2
+               AND recorded_at < coalesce(date(?3, '+2 days'), '9999-12-31Z')
                AND date(recorded_at) <= date(?3)
              ORDER BY recorded_at DESC, id DESC LIMIT 1),
             (SELECT rate FROM fx_rate_history
              WHERE from_currency = ?1 AND to_currency = ?2
+               AND recorded_at >= date(?3)
                AND date(recorded_at) > date(?3) AND ?4
              ORDER BY recorded_at ASC, id ASC LIMIT 1)
         )
