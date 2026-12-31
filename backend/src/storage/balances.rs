@@ -107,6 +107,7 @@ pub async fn create_cash_movement(
 
     let id = result.last_insert_rowid();
     tx.commit().await?;
+    super::portfolio_snapshots::refresh_cash_history(pool, input.date.as_str()).await;
 
     Ok(CashMovementRecord {
         id,
