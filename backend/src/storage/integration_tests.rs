@@ -5581,4 +5581,38 @@ async fn cash_history_write_failure_keeps_the_deposit() {
         .await
         .unwrap();
     assert_eq!(snapshots[0].total_value, amt("10"));
+
+    sqlx::query("DROP TRIGGER fail_update")
+        .execute(&pool)
+        .await
+        .unwrap();
+    seed_balance(&pool, account, Currency::Eur, amt("20")).await;
+    let snapshots = list_portfolio_snapshots(&pool, Currency::Eur)
+        .await
+        .unwrap();
+    assert_eq!(snapshots[0].total_value, amt("520"));
+}
+
+#[tokio::test]
+async fn cash_history_zero_balance_needs_no_fx_rate() {
+    let pool = test_pool().await;
+    let account = opening_fx_account(&pool, "Bank").await;
+    seed_balance(&pool, account, Currency::Eur, amt("500")).await;
+    for day in ["01", "02"] {
+        insert_portfolio_snapshot_if_missing(
+            &pool,
+            amt("10"),
+            Currency::Eur,
+            &format!("2025-12-{day}T10:00:00Z"),
+        )
+        .await
+        .unwrap();
+    }
+    seed_balance(&pool, account, Currency::Usd, amt("100")).await;
+    seed_balance(&pool, account, Currency::Usd, amt("-100")).await;
+    let snapshots = list_portfolio_snapshots(&pool, Currency::Eur)
+        .await
+        .unwrap();
+    assert_eq!(snapshots[0].total_value, amt("500"));
+    assert_eq!(snapshots[1].total_value, amt("500"));
 }

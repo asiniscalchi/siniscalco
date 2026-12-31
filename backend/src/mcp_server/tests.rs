@@ -94,6 +94,14 @@ async fn list_tools_returns_remaining_tool_set() {
     let pool = test_pool().await;
     let server = PortfolioServer::new(pool);
     let tools = server.tool_router.list_all();
+    let delete = tools.iter().find(|t| t.name == "delete_transfer").unwrap();
+    assert!(
+        delete
+            .description
+            .as_deref()
+            .unwrap()
+            .contains("account://")
+    );
     let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     names.sort();
     assert_eq!(
@@ -757,6 +765,19 @@ async fn create_transfer_tool_moves_cash_between_accounts() {
             .is_empty()
     );
 
+    for (account, currency) in [(from, Currency::Eur), (to, Currency::Usd)] {
+        let balances = crate::list_account_balances(&pool, AccountId::try_from(account).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(balances.len(), 1);
+        assert_eq!(balances[0].currency, currency);
+        assert_eq!(balances[0].amount, Amount::try_from("0").unwrap());
+    }
+    let result = server
+        .delete_transfer(Parameters(DeleteByIdArgs { id }))
+        .await;
+    assert!(result.is_error.unwrap_or(false));
+
     // Same-account transfer should be rejected.
     let result = server
         .create_transfer(Parameters(CreateTransferArgs {
@@ -777,7 +798,15 @@ async fn create_transfer_tool_moves_cash_between_accounts() {
 async fn create_cash_movement_tool_records_deposit() {
     let pool = test_pool().await;
     let account_id = seed_account(&pool, "Bank").await;
-    let server = PortfolioServer::new(pool);
+    crate::insert_portfolio_snapshot_if_missing(
+        &pool,
+        Amount::try_from("0").unwrap(),
+        Currency::Eur,
+        "2026-01-06T10:00:00Z",
+    )
+    .await
+    .unwrap();
+    let server = PortfolioServer::new(pool.clone());
 
     let result = server
         .create_cash_movement(Parameters(CreateCashMovementArgs {
@@ -790,6 +819,10 @@ async fn create_cash_movement_tool_records_deposit() {
         .await;
     assert!(!result.is_error.unwrap_or(false), "{}", text_of(&result));
     assert!(text_of(&result).contains("Cash movement recorded"));
+    let snapshots = crate::list_portfolio_snapshots(&pool, Currency::Eur)
+        .await
+        .unwrap();
+    assert_eq!(snapshots[0].total_value, Amount::try_from("500").unwrap());
 }
 
 #[tokio::test]

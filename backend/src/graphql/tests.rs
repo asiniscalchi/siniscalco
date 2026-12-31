@@ -2076,7 +2076,23 @@ async fn creates_cash_movement() {
     .await
     .expect("account insert should succeed");
 
-    let app = build_app_with_fx_status(pool, FxRefreshAvailability::Available, None);
+    sqlx::query(
+        "INSERT INTO fx_rate_history (from_currency, to_currency, rate, recorded_at)
+         VALUES ('USD', 'EUR', 900000, '2025-01-16T08:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    crate::insert_portfolio_snapshot_if_missing(
+        &pool,
+        amt("0"),
+        Currency::Eur,
+        "2025-01-16T10:00:00Z",
+    )
+    .await
+    .unwrap();
+
+    let app = build_app_with_fx_status(pool.clone(), FxRefreshAvailability::Available, None);
     let json = gql(
         app,
         &format!(
@@ -2090,6 +2106,10 @@ async fn creates_cash_movement() {
     assert_eq!(movement["currency"], "USD");
     assert_eq!(movement["amount"], "1234.560000");
     assert_eq!(movement["date"], "2025-01-15");
+    let snapshots = crate::list_portfolio_snapshots(&pool, Currency::Eur)
+        .await
+        .unwrap();
+    assert_eq!(snapshots[0].total_value, amt("1111.104"));
 }
 
 #[tokio::test]
