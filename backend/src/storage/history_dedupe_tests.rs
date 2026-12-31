@@ -9,7 +9,7 @@ use sqlx::SqlitePool;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use tempfile::NamedTempFile;
-use time::{Duration, OffsetDateTime, macros::datetime};
+use time::{Date, Duration, OffsetDateTime, macros::datetime};
 
 use super::asset_prices::get_historical_asset_price;
 use super::fx::{HistoricalFxFallback, select_historical_fx_rate};
@@ -267,12 +267,16 @@ async fn unchanged_rate_refresh_adds_no_history_row_but_updates_the_current_rate
     upsert_fx_rate(&pool, rate_input(Currency::Usd, "0.9"))
         .await
         .unwrap();
-    assert_eq!(rate_history(&pool, Currency::Usd).await, vec![row]);
     let current = get_latest_fx_rate(&pool, Currency::Usd, Currency::Eur)
         .await
         .unwrap()
         .unwrap();
     assert!(current.updated_at.as_str() > second);
+    // The first record of another day stays, even at the same rate.
+    assert_eq!(
+        rate_history(&pool, Currency::Usd).await,
+        vec![row, (900_000, current.updated_at)]
+    );
 }
 
 #[tokio::test]
@@ -284,6 +288,8 @@ async fn rate_refresh_records_changes_and_older_observations() {
         ("0.9", "2026-01-04T10:00:00Z"),
         // Same rate as the latest record, but observed before it: 3 January changes.
         ("0.9", "2026-01-03T12:00:00Z"),
+        // Late copy of the record that precedes it, on the same day.
+        ("0.9", "2026-01-02T12:00:00Z"),
     ] {
         refresh_rate(&pool, Currency::Usd, rate, at).await;
     }
@@ -294,6 +300,108 @@ async fn rate_refresh_records_changes_and_older_observations() {
         .map(|(rate, _)| rate)
         .collect();
     assert_eq!(rates, vec![900_000, 800_000, 900_000, 900_000]);
+}
+
+// ── Rate lookups by UTC day ───────────────────────────────────────────────────
+
+/// The second timestamp is already 3 January in UTC, but sorts before the third.
+const RATES_WITH_AN_OFFSET: [(&str, &str); 4] = [
+    ("0.8", "2026-01-01T00:00:00Z"),
+    ("0.9", "2026-01-02T23:30:00-02:00"),
+    ("0.9", "2026-01-02T23:45:00Z"),
+    ("0.7", "2026-01-04T00:00:00Z"),
+];
+
+const SAME_RATE_ON_THREE_DAYS: [(&str, &str); 3] = [
+    ("0.9", "2026-01-01T12:00:00Z"),
+    ("0.9", "2026-01-02T12:00:00Z"),
+    ("0.9", "2026-01-03T12:00:00Z"),
+];
+
+/// SQLite reads none of these as a date, except the first one.
+const UNREADABLE_TIMESTAMPS: [(&str, &str); 6] = [
+    ("0.9", "2026-01-02T10:00:00Z"),
+    ("0.9", "2026-01-02T99:00:00Z"),
+    ("0.9", "2026-01-02T99:00:00Z"),
+    ("0.9", "not a date"),
+    ("0.9", "not a date"),
+    ("0.9", "not a date"),
+];
+
+async fn legacy_rates(rows: &[(&str, &str)]) -> SqlitePool {
+    let pool = legacy_pool(in_memory()).await;
+    for (rate, at) in rows {
+        let rate = FxRate::try_from(*rate).unwrap().as_scaled_i64();
+        insert_rate_row(&pool, Currency::Usd, rate, at).await;
+    }
+    pool
+}
+
+async fn refreshed_rates(rows: &[(&str, &str)]) -> SqlitePool {
+    let pool = migrated_pool().await;
+    for (rate, at) in rows {
+        refresh_rate(&pool, Currency::Usd, rate, at).await;
+    }
+    pool
+}
+
+async fn assert_rate_on_2_january(pool: &SqlitePool, expected: &str) {
+    let rate = select_historical_fx_rate(
+        pool,
+        Currency::Usd,
+        Currency::Eur,
+        "2026-01-02",
+        HistoricalFxFallback::None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rate, Some(FxRate::try_from(expected).unwrap()));
+}
+
+#[tokio::test]
+async fn migration_keeps_the_rate_of_a_day_next_to_a_timestamp_with_an_offset() {
+    let pool = legacy_rates(&RATES_WITH_AN_OFFSET).await;
+    assert_rate_on_2_january(&pool, "0.9").await;
+    init_db(&pool).await.unwrap();
+    assert_rate_on_2_january(&pool, "0.9").await;
+}
+
+#[tokio::test]
+async fn refresh_keeps_the_rate_of_a_day_next_to_a_timestamp_with_an_offset() {
+    let pool = refreshed_rates(&RATES_WITH_AN_OFFSET).await;
+    assert_rate_on_2_january(&pool, "0.9").await;
+}
+
+#[tokio::test]
+async fn late_rate_does_not_replace_the_last_rate_of_a_migrated_day() {
+    let pool = legacy_rates(&SAME_RATE_ON_THREE_DAYS).await;
+    init_db(&pool).await.unwrap();
+    refresh_rate(&pool, Currency::Usd, "0.8", "2026-01-02T10:00:00Z").await;
+    assert_rate_on_2_january(&pool, "0.9").await;
+}
+
+#[tokio::test]
+async fn late_rate_does_not_replace_the_last_rate_of_a_refreshed_day() {
+    let pool = refreshed_rates(&SAME_RATE_ON_THREE_DAYS).await;
+    refresh_rate(&pool, Currency::Usd, "0.8", "2026-01-02T10:00:00Z").await;
+    assert_rate_on_2_january(&pool, "0.9").await;
+}
+
+#[tokio::test]
+async fn migration_keeps_rates_with_an_unreadable_timestamp() {
+    let pool = legacy_rates(&UNREADABLE_TIMESTAMPS).await;
+    let before = rate_history(&pool, Currency::Usd).await;
+    init_db(&pool).await.unwrap();
+    assert_eq!(rate_history(&pool, Currency::Usd).await, before);
+}
+
+#[tokio::test]
+async fn refresh_records_rates_with_an_unreadable_timestamp() {
+    let pool = refreshed_rates(&UNREADABLE_TIMESTAMPS).await;
+    assert_eq!(
+        rate_history(&pool, Currency::Usd).await,
+        UNREADABLE_TIMESTAMPS.map(|(_, at)| (900_000, at.to_owned()))
+    );
 }
 
 // ── Migration ─────────────────────────────────────────────────────────────────
@@ -333,12 +441,15 @@ async fn migration_removes_only_redundant_rows() {
     for (currency, rate, at, kept) in [
         (Currency::Usd, 1, "2026-01-02T10:00:00Z", true), // first of the series
         (Currency::Gbp, 1, "2026-01-02T10:00:00Z", true), // first of another series
-        (Currency::Usd, 1, "2026-01-02T10:05:00Z", false),
-        (Currency::Usd, 1, "2026-01-03T10:00:00Z", false),
+        (Currency::Usd, 1, "2026-01-02T10:05:00Z", false), // copy
+        (Currency::Usd, 1, "2026-01-03T10:00:00Z", true), // same rate on a new day
         (Currency::Usd, 2, "2026-01-03T10:00:00Z", true), // change on a tied timestamp
         (Currency::Usd, 1, "2026-01-05T10:00:00Z", true), // comes back after a change
-        (Currency::Usd, 2, "2026-01-04T10:00:00Z", false), // out of order copy
-        (Currency::Usd, 1, "2026-01-06T10:00:00Z", false),
+        (Currency::Usd, 2, "2026-01-04T10:00:00Z", false), // copy of the next one
+        (Currency::Usd, 2, "2026-01-04T09:00:00Z", true), // out of order, first of its day
+        (Currency::Usd, 1, "2026-01-06T10:00:00Z", true), // same rate on a new day
+        (Currency::Usd, 1, "2026-01-07T09:00:00Z", true), // same rate on a new day
+        (Currency::Usd, 1, "2026-01-07T09:30:00Z", false), // copy
         (Currency::Usd, 1, "2026-01-07T10:00:00Z", true), // last of the series
         (Currency::Gbp, 1, "2026-01-07T10:00:00Z", true), // last of another series
     ] {
@@ -393,10 +504,21 @@ struct GeneratedRate {
     currency: Currency,
     rate: i64,
     recorded_at: String,
+    utc_day: Date,
 }
 
+/// (series, timestamp, id, value)
+type RateRow = (&'static str, String, i64, (i64, Date));
+
+/// Mixes the formats SQLite can read. The same instant always gets the same text.
 fn timestamp(at: OffsetDateTime) -> String {
-    at.format(UTC_ISO8601_TIMESTAMP_FORMAT).unwrap()
+    let format = |at: OffsetDateTime| at.format(UTC_ISO8601_TIMESTAMP_FORMAT).unwrap();
+    match at.hour() % 6 {
+        0 => format(at - Duration::hours(2)).replace('Z', "-02:00"),
+        1 => format(at + Duration::hours(5)).replace('Z', "+05:00"),
+        2 => format(at).replace('Z', ".250Z"),
+        _ => format(at),
+    }
 }
 
 /// Copies, ties, gaps of several days, returning values and late arrivals.
@@ -435,6 +557,7 @@ fn generate_prices(random: &mut Random, end: OffsetDateTime) -> Vec<GeneratedPri
 }
 
 /// Rates are stamped with the refresh time, so they arrive in order (ties included).
+/// The order is the one of the lookups: the timestamp text, which offsets can shift.
 fn generate_rates(random: &mut Random, end: OffsetDateTime) -> Vec<GeneratedRate> {
     let mut rows = Vec::new();
     for (index, currency) in FX_CURRENCIES.into_iter().enumerate() {
@@ -448,15 +571,40 @@ fn generate_rates(random: &mut Random, end: OffsetDateTime) -> Vec<GeneratedRate
                 currency,
                 rate,
                 recorded_at: timestamp(at),
+                utc_day: at.date(),
             });
-            at += match random.below(10) {
-                0..=1 => Duration::ZERO,
-                2..=8 => Duration::hours(1 + random.below(12) as i64),
+            at += match random.below(20) {
+                0..=3 => Duration::ZERO,
+                4..=18 => Duration::hours(1 + random.below(6) as i64),
                 _ => Duration::days(1 + random.below(5) as i64),
             };
         }
     }
+    rows.sort_by(|a, b| a.recorded_at.cmp(&b.recorded_at));
     rows
+}
+
+/// A rate that arrives after the deduplication, at any time of the period.
+fn generate_late_rate(random: &mut Random, end: OffsetDateTime) -> GeneratedRate {
+    let at = end - Duration::minutes(random.below(DAYS as u64 * 24 * 60) as i64);
+    GeneratedRate {
+        currency: FX_CURRENCIES[random.below(3) as usize],
+        rate: 800_000 + 50_000 * random.below(3) as i64,
+        recorded_at: timestamp(at),
+        utc_day: at.date(),
+    }
+}
+
+/// Accepted limit: a late rate can win over a skipped copy when it comes right before it.
+/// On a day without skipped copies this happens only between timestamps with offsets.
+fn precedes_a_skipped_copy(rows: &[RateRow], late: &GeneratedRate) -> bool {
+    let mut series: Vec<_> = rows
+        .iter()
+        .filter(|row| row.0 == late.currency.as_str())
+        .collect();
+    series.sort_by(|a, b| (&a.1, a.2).cmp(&(&b.1, b.2)));
+    let next = series.partition_point(|row| row.1 <= late.recorded_at);
+    next > 0 && next < series.len() && series[next - 1].3 == series[next].3
 }
 
 /// Every historical lookup, on every day from before the first record to after the last.
@@ -558,6 +706,8 @@ async fn check_historical_answers(seed: u64, end: OffsetDateTime) {
     let prices = generate_prices(&mut random, end);
     let rates = generate_rates(&mut random, end);
 
+    // Never deduplicated: the answers the other two must give.
+    let complete = legacy_pool(in_memory()).await;
     let migrated = legacy_pool(in_memory()).await;
     let refreshed = migrated_pool().await;
     let mut assets = Vec::new();
@@ -565,6 +715,7 @@ async fn check_historical_answers(seed: u64, end: OffsetDateTime) {
         let symbol = format!("ASSET{index}");
         let asset = new_asset(&migrated, &symbol).await;
         assert_eq!(new_asset(&refreshed, &symbol).await, asset);
+        assert_eq!(new_asset(&complete, &symbol).await, asset);
         assets.push(asset);
     }
 
@@ -573,6 +724,7 @@ async fn check_historical_answers(seed: u64, end: OffsetDateTime) {
         let asset = assets[row.asset];
         let id =
             insert_price_row(&migrated, asset, row.price, row.currency, &row.recorded_at).await;
+        insert_price_row(&complete, asset, row.price, row.currency, &row.recorded_at).await;
         price_rows.push((
             row.asset,
             row.recorded_at.clone(),
@@ -582,15 +734,20 @@ async fn check_historical_answers(seed: u64, end: OffsetDateTime) {
         let price = (row.price / 1_000_000).to_string();
         refresh_price(&refreshed, asset, &price, row.currency, &row.recorded_at).await;
     }
+    let rate_row = |row: &GeneratedRate, id: i64| -> RateRow {
+        let value = (row.rate, row.utc_day);
+        (row.currency.as_str(), row.recorded_at.clone(), id, value)
+    };
     let mut rate_rows = Vec::new();
     for row in &rates {
         let id = insert_rate_row(&migrated, row.currency, row.rate, &row.recorded_at).await;
-        rate_rows.push((row.currency.as_str(), row.recorded_at.clone(), id, row.rate));
+        insert_rate_row(&complete, row.currency, row.rate, &row.recorded_at).await;
+        rate_rows.push(rate_row(row, id));
         let rate = format!("0.{:06}", row.rate);
         refresh_rate(&refreshed, row.currency, &rate, &row.recorded_at).await;
     }
 
-    let before = historical_answers(&migrated, &assets, end).await;
+    let before = historical_answers(&complete, &assets, end).await;
     init_db(&migrated).await.unwrap();
     let after = historical_answers(&migrated, &assets, end).await;
     assert_same_answers(&before, &after, &format!("migration, {scenario}"));
@@ -608,7 +765,7 @@ async fn check_historical_answers(seed: u64, end: OffsetDateTime) {
             "fx_rate_history",
             rates.len(),
             expected_refresh_rows(&rate_rows),
-            expected_survivors(rate_rows),
+            expected_survivors(rate_rows.clone()),
         ),
     ] {
         assert!(expected.len() < rows * 3 / 4, "{table}, {scenario}");
@@ -619,6 +776,28 @@ async fn check_historical_answers(seed: u64, end: OffsetDateTime) {
             "{table}, {scenario}"
         );
     }
+
+    let mut late_rates = 0;
+    for _ in 0..100 {
+        let late = generate_late_rate(&mut random, end);
+        if precedes_a_skipped_copy(&rate_rows, &late) {
+            continue;
+        }
+        late_rates += 1;
+        let id = insert_rate_row(&complete, late.currency, late.rate, &late.recorded_at).await;
+        rate_rows.push(rate_row(&late, id));
+        let rate = format!("0.{:06}", late.rate);
+        for pool in [&migrated, &refreshed] {
+            refresh_rate(pool, late.currency, &rate, &late.recorded_at).await;
+        }
+    }
+    assert!(late_rates > 30, "{late_rates} late rates, {scenario}");
+    let expected = historical_answers(&complete, &assets, end).await;
+    assert_ne!(before, expected, "{scenario}");
+    let after = historical_answers(&migrated, &assets, end).await;
+    assert_same_answers(&expected, &after, &format!("migration, late, {scenario}"));
+    let after = historical_answers(&refreshed, &assets, end).await;
+    assert_same_answers(&expected, &after, &format!("refresh, late, {scenario}"));
 }
 
 // ── Migration time ────────────────────────────────────────────────────────────
@@ -684,6 +863,7 @@ async fn migration_time_on_a_large_database() {
         sizes[0], sizes[1]
     );
     assert!(prices < 240_000);
-    assert!(rates < 300);
+    // At least one record per pair on each of the 116 days, plus the changes.
+    assert!((348..450).contains(&rates));
     assert!(elapsed.as_secs() < 30);
 }
