@@ -726,7 +726,7 @@ async fn create_transfer_tool_moves_cash_between_accounts() {
     let pool = test_pool().await;
     let from = seed_account(&pool, "Bank").await;
     let to = seed_account(&pool, "Broker").await;
-    let server = PortfolioServer::new(pool);
+    let server = PortfolioServer::new(pool.clone());
 
     let result = server
         .create_transfer(Parameters(CreateTransferArgs {
@@ -742,6 +742,20 @@ async fn create_transfer_tool_moves_cash_between_accounts() {
         .await;
     assert!(!result.is_error.unwrap_or(false), "{}", text_of(&result));
     assert!(text_of(&result).contains("Transfer created with id"));
+
+    let id = crate::storage::list_transfers(&pool).await.unwrap()[0]
+        .id
+        .as_i64();
+    let result = server
+        .delete_transfer(Parameters(DeleteByIdArgs { id }))
+        .await;
+    assert!(!result.is_error.unwrap_or(false), "{}", text_of(&result));
+    assert!(
+        crate::storage::list_transfers(&pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     // Same-account transfer should be rejected.
     let result = server

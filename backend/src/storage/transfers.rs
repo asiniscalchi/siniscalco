@@ -85,6 +85,7 @@ pub async fn create_transfer(
 
     let record = map_transfer_row(row)?;
     tx.commit().await?;
+    super::portfolio_snapshots::refresh_cash_history(pool, record.transfer_date.as_str()).await;
     Ok(record)
 }
 
@@ -145,6 +146,7 @@ pub async fn delete_transfer(
     }
 
     tx.commit().await?;
+    super::portfolio_snapshots::refresh_cash_history(pool, transfer.transfer_date.as_str()).await;
     Ok(())
 }
 

@@ -27,10 +27,10 @@ use crate::{
     fmt_opt_amount,
     storage::{
         CreateAccountInput, CreateAssetInput, CreateAssetTransactionInput, CreateCashMovementInput,
-        CreateTransferInput, StorageError, create_account, create_asset, create_asset_transaction,
-        create_cash_movement, create_transfer, delete_account, delete_asset,
-        delete_asset_transaction, list_account_summaries, list_assets, list_transactions,
-        update_asset_transaction,
+        CreateTransferInput, StorageError, TransferId, create_account, create_asset,
+        create_asset_transaction, create_cash_movement, create_transfer, delete_account,
+        delete_asset, delete_asset_transaction, delete_transfer, list_account_summaries,
+        list_assets, list_transactions, update_asset_transaction,
     },
 };
 
@@ -540,6 +540,24 @@ impl PortfolioServer {
         }
     }
 
+    #[tool(description = "Delete a transfer by id and reverse both cash entries.")]
+    async fn delete_transfer(
+        &self,
+        Parameters(args): Parameters<DeleteByIdArgs>,
+    ) -> CallToolResult {
+        let transfer_id = match TransferId::try_from(args.id) {
+            Ok(id) => id,
+            Err(e) => return tool_error(e),
+        };
+        match delete_transfer(&self.pool, transfer_id).await {
+            Ok(()) => CallToolResult::success(vec![Content::text(format!(
+                "Transfer {} deleted.",
+                args.id
+            ))]),
+            Err(e) => tool_error(e),
+        }
+    }
+
     #[tool(
         description = "Record a cash deposit (positive amount) or withdrawal (negative amount) on an account. Dates are YYYY-MM-DD."
     )]
@@ -701,6 +719,7 @@ impl ServerHandler for PortfolioServer {
              update_transaction — replace an existing transaction; \
              delete_transaction — remove a transaction; \
              create_transfer — cash between accounts with optional FX conversion; \
+             delete_transfer — reverse a transfer; \
              create_cash_movement — deposit/withdrawal; \
              delete_account, delete_asset — remove records. \
              Resources (JSON): account://{id} — account cash/positions/transfers; \

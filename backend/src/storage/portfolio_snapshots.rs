@@ -56,6 +56,14 @@ pub async fn list_portfolio_snapshots(
         .collect()
 }
 
+pub(super) async fn refresh_cash_history(pool: &SqlitePool, date: &str) {
+    if let Err(error) =
+        recalculate_snapshots_from_date(pool, date, crate::fx_refresh::PRODUCT_BASE_CURRENCY).await
+    {
+        warn!(%error, date, "snapshot recalculation failed after cash change");
+    }
+}
+
 pub async fn recalculate_snapshots_from_date(
     pool: &SqlitePool,
     from_date: &str,
