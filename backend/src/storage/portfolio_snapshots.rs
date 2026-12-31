@@ -78,17 +78,17 @@ pub async fn recalculate_snapshots_from_date(
         return Ok(());
     }
 
-    let mut replacements = Vec::new();
+    let mut updates = Vec::new();
 
     for date in &dates {
         match compute_portfolio_value_at(pool, date, currency).await {
             Ok(Some(value)) => {
-                replacements.push((format!("{date}T22:00:00Z"), value));
+                updates.push((date, value));
             }
             Ok(None) => {
                 warn!(
                     date,
-                    "removing snapshot: missing price or FX data for recalculation"
+                    "keeping existing snapshot: missing price or FX data for recalculation"
                 );
             }
             Err(error) => {
@@ -99,29 +99,17 @@ pub async fn recalculate_snapshots_from_date(
     }
 
     let mut tx = pool.begin().await?;
-    let deleted = sqlx::query(
-        r#"
-        DELETE FROM portfolio_snapshots
-        WHERE date(recorded_at) >= date(?) AND currency_code = ?
-        "#,
-    )
-    .bind(from_date)
-    .bind(currency.as_str())
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    tracing::info!(deleted, from_date, "deleted stale portfolio snapshots");
-
-    for (recorded_at, value) in replacements {
+    for (date, value) in updates {
         sqlx::query(
             r#"
-            INSERT OR IGNORE INTO portfolio_snapshots (total_value, currency_code, recorded_at)
-            VALUES (?, ?, ?)
+            UPDATE portfolio_snapshots
+            SET total_value = ?
+            WHERE currency_code = ? AND date(recorded_at) = ?
             "#,
         )
         .bind(value.as_scaled_i64())
         .bind(currency.as_str())
-        .bind(recorded_at)
+        .bind(date)
         .execute(&mut *tx)
         .await?;
     }
