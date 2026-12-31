@@ -27,6 +27,27 @@ the stored rate when history is absent because a migration cannot reject rows.
 Identical observation timestamps are ordered by history id (highest for the
 latest observation, lowest for the earliest later observation).
 
+## Price and exchange rate history
+
+A refresh adds a price record only when the price, currency or market timestamp
+differs from the latest record of the asset, and an exchange rate record only when
+the rate differs from the latest record of the pair. The current values and their
+"last updated" times are refreshed anyway.
+
+Migration 0009 removes the copies written by earlier versions. SQLite reuses the
+freed space but does not give it back to the disk. To shrink the file, once, after
+the upgraded app has started at least once: stop the app, back up the database, and
+run this on the host with the `sqlite3` command line tool (it needs free disk space
+for up to twice the size of the database):
+
+```bash
+sqlite3 "$DB_PATH" "VACUUM;"
+```
+
+`DB_PATH` is the database file as seen from the host: with Compose it is `app.db`
+in the `backend_data` volume, and the container image does not include `sqlite3`.
+This step is optional and is never run automatically.
+
 ## Frontend backend URL
 
 The frontend always calls the backend under the relative `/api` path.
