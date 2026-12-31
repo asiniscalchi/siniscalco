@@ -286,6 +286,9 @@ pub async fn compute_portfolio_value_at(
     for account in &accounts {
         let balances = list_account_balances_as_of(pool, account.id, as_of).await?;
         for balance in &balances {
+            if balance.amount.as_decimal().is_zero() {
+                continue;
+            }
             let Some(rate) =
                 get_historical_fx_rate(pool, balance.currency, display_currency, as_of).await?
             else {
