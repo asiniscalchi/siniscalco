@@ -97,3 +97,59 @@ pub fn new_http_client() -> reqwest::Client {
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
+
+#[cfg(test)]
+mod http_tests {
+    use std::time::Duration;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+        time,
+    };
+
+    // Skip the wait only once the peer has received the request or TLS handshake.
+    pub async fn stalled_peer(seconds: u64, partial_body: bool) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            drop(listener);
+            socket.read_exact(&mut [0; 1]).await.unwrap();
+            if partial_body {
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+                    .await
+                    .unwrap();
+                time::sleep(Duration::from_millis(20)).await;
+            }
+            time::pause();
+            time::advance(Duration::from_secs(seconds)).await;
+            time::resume();
+            time::sleep(Duration::from_secs(1)).await;
+        });
+        address.to_string()
+    }
+
+    #[tokio::test]
+    async fn connect_timeout_bounds_tls_handshake() {
+        let address = stalled_peer(6, false).await;
+        let error = crate::new_http_client()
+            .get(format!("https://{address}"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(error.is_timeout() && error.is_connect(), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn request_timeout_covers_stalled_body() {
+        let address = stalled_peer(16, true).await;
+        let response = crate::new_http_client()
+            .get(format!("http://{address}"))
+            .send()
+            .await
+            .unwrap();
+        let error = response.bytes().await.unwrap_err();
+        assert!(error.is_timeout(), "{error:?}");
+    }
+}

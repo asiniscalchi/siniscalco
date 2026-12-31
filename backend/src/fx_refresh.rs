@@ -345,6 +345,17 @@ mod tests {
         refresh_fx_rates(&pool, &client, &failing_config)
             .await
             .expect_err("failed refresh should surface");
+        for partial_body in [false, true] {
+            let address = crate::http_tests::stalled_peer(16, partial_body).await;
+            let config = FxRefreshConfig {
+                base_url: format!("http://{address}"),
+                ..failing_config.clone()
+            };
+            let error = refresh_fx_rates(&pool, &crate::new_http_client(), &config)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("timed out"), "{error}");
+        }
         let preserved_rate = get_latest_fx_rate(&pool, Currency::Usd, Currency::Eur)
             .await
             .expect("fx lookup should succeed")

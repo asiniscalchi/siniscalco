@@ -1860,3 +1860,44 @@ async fn fetches_twelve_data_quote_for_european_symbol() {
     assert_eq!(quote.currency, Currency::Eur);
     assert_eq!(quote.as_of, "2026-03-24T16:30:00Z");
 }
+
+#[tokio::test]
+async fn provider_timeout_allows_fallback_other_assets_and_next_refresh() {
+    let pool = test_pool().await;
+    for symbol in ["BTC", "ETH"] {
+        crate::create_asset(
+            &pool,
+            CreateAssetInput {
+                symbol: symbol.try_into().unwrap(),
+                name: symbol.try_into().unwrap(),
+                asset_type: AssetType::Crypto,
+                quote_symbol: None,
+                isin: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let mut config = Config::parse_from(["siniscalco"]).asset_price_refresh_config();
+    let address = crate::http_tests::stalled_peer(16, false).await;
+    config.coingecko_base_url = format!("http://{address}");
+    config.coincap_api_key = Some("test-key".into());
+    config.coincap_base_url = start_test_server_at(
+        "/price/bysymbol/{symbol}",
+        json!({"timestamp": 1742817600000_i64, "data": ["123"]}),
+    )
+    .await;
+
+    let client = crate::new_http_client();
+    for _ in 0..2 {
+        let updated = tokio::time::timeout(
+            Duration::from_secs(17),
+            refresh_asset_prices(&pool, &client, &config),
+        )
+        .await
+        .expect("refresh should finish before the stalled peer disconnects")
+        .unwrap();
+        assert_eq!(updated, 2);
+    }
+}
