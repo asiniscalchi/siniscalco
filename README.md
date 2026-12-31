@@ -31,14 +31,30 @@ latest observation, lowest for the earliest later observation).
 
 A refresh adds a price record only when the price, currency or market timestamp
 differs from the latest record of the asset, and an exchange rate record only when
-the rate differs from the latest record of the pair. The current values and their
-"last updated" times are refreshed anyway.
+the rate or the UTC day differs from the previous record of the pair, so every day
+with a refresh keeps at least one rate. The current values and their "last updated"
+times are refreshed anyway.
 
-Migration 0009 removes the copies written by earlier versions. SQLite reuses the
-freed space but does not give it back to the disk. To shrink the file, once, after
-the upgraded app has started at least once: stop the app, back up the database, and
-run this on the host with the `sqlite3` command line tool (it needs free disk space
-for up to twice the size of the database):
+Known limit: an unchanged rate skipped during a day leaves no trace, so a different
+rate that arrives late, for an earlier time of that same UTC day, can become the
+rate of that day.
+
+Migration 0009 removes the copies written by earlier versions. **Back up the database
+before starting the upgraded version**: the migration deletes rows, and the previous
+version refuses to start on a migrated database. To go back, stop the app and restore
+the backup. The backup must include the `app.db-wal` contents: use the command below,
+or stop the app and copy `app.db` with its `-wal` and `-shm` files, if present.
+
+```bash
+sqlite3 "$DB_PATH" ".backup 'app-before-0009.db'"
+```
+
+When restoring, delete any `-wal` and `-shm` files left next to the database first.
+
+SQLite reuses the freed space but does not give it back to the disk. To shrink the
+file, once, after the upgraded app has started at least once: stop the app, back up
+the database, and run this on the host with the `sqlite3` command line tool (it needs
+free disk space for up to twice the size of the database):
 
 ```bash
 sqlite3 "$DB_PATH" "VACUUM;"

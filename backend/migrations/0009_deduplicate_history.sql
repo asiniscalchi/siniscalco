@@ -25,19 +25,21 @@ WHERE id IN (
       AND next_id IS NOT NULL
 );
 
--- Exchange rates: same rate, whatever the timestamp. Keeping the first row of each
--- run preserves both the rate on or before a date and the earliest later one.
+-- Exchange rates: same rate and same UTC day, because lookups work by date(recorded_at).
+-- Every day keeps at least one row. An unreadable timestamp has no date (NULL): it stays.
 DELETE FROM fx_rate_history
 WHERE id IN (
     SELECT id
     FROM (
         SELECT
-            id, rate,
+            id, rate, recorded_at,
             LAG(rate) OVER series AS previous_rate,
+            LAG(recorded_at) OVER series AS previous_recorded_at,
             LEAD(id) OVER series AS next_id
         FROM fx_rate_history
         WINDOW series AS (PARTITION BY from_currency, to_currency ORDER BY recorded_at, id)
     )
     WHERE rate = previous_rate
+      AND date(recorded_at) = date(previous_recorded_at)
       AND next_id IS NOT NULL
 );
