@@ -1,10 +1,10 @@
 use reqwest::Client;
 use serde::Deserialize;
 
-use crate::{AssetUnitPrice, Currency, current_utc_timestamp};
+use crate::{AssetUnitPrice, current_utc_timestamp};
 
 use super::super::{AssetPriceRefreshError, AssetQuote};
-use super::{fetch_json, normalize_provider_datetime};
+use super::{fetch_json, normalize_provider_datetime, parse_quote_currency};
 
 #[derive(Debug, Deserialize)]
 struct TwelveDataQuoteResponse {
@@ -72,15 +72,7 @@ pub async fn fetch_twelve_data_quote(
         })
         .and_then(|price| AssetUnitPrice::try_from(price).map_err(AssetPriceRefreshError::from))?;
 
-    let currency = payload
-        .currency
-        .as_deref()
-        .ok_or_else(|| {
-            AssetPriceRefreshError::Provider(
-                "asset price refresh failed: provider response missing currency".into(),
-            )
-        })
-        .and_then(|currency| Currency::try_from(currency).map_err(AssetPriceRefreshError::from))?;
+    let currency = parse_quote_currency(payload.currency.as_deref(), symbol)?;
 
     let as_of = match payload.datetime {
         Some(datetime) => normalize_provider_datetime(datetime)?,

@@ -43,13 +43,14 @@ impl super::QuoteProvider for MarketstackProvider {
 
 /// Fetches a quote from the Marketstack `/v1/eod/latest` endpoint.
 /// Note: Marketstack does not return currency in this endpoint.
-/// Prices are in the local currency of the exchange (defaults to USD).
+/// Prices are in the local currency of the exchange (inferred from the symbol suffix).
 pub async fn fetch_marketstack_quote(
     client: &Client,
     base_url: &str,
     api_key: &str,
     symbol: &str,
 ) -> Result<AssetQuote, AssetPriceRefreshError> {
+    let currency = super::currency_from_symbol(symbol)?;
     let url = format!("{}/v1/eod/latest", base_url.trim_end_matches('/'));
     let payload = fetch_json::<MarketstackResponse>(
         client
@@ -78,7 +79,7 @@ pub async fn fetch_marketstack_quote(
 
     Ok(AssetQuote {
         price,
-        currency: super::currency_from_symbol(symbol),
+        currency,
         as_of,
     })
 }

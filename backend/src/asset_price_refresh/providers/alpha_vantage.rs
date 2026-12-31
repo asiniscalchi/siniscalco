@@ -55,6 +55,7 @@ pub async fn fetch_alpha_vantage_quote(
     api_key: &str,
     symbol: &str,
 ) -> Result<AssetQuote, AssetPriceRefreshError> {
+    let currency = super::currency_from_symbol(symbol)?;
     let url = format!("{}/query", base_url.trim_end_matches('/'));
     let payload = fetch_json::<AlphaVantageQuoteResponse>(client.get(url).query(&[
         ("function", "GLOBAL_QUOTE"),
@@ -92,7 +93,7 @@ pub async fn fetch_alpha_vantage_quote(
 
     Ok(AssetQuote {
         price,
-        currency: super::currency_from_symbol(symbol),
+        currency,
         as_of,
     })
 }

@@ -1,10 +1,11 @@
 use reqwest::{Client, header::USER_AGENT};
+use rust_decimal::Decimal;
 use serde::Deserialize;
 
 use crate::{AssetUnitPrice, Currency};
 
 use super::super::{AssetPriceRefreshError, AssetQuote};
-use super::unix_timestamp_to_rfc3339;
+use super::{parse_quote_currency, unix_timestamp_to_rfc3339};
 
 const YAHOO_FINANCE_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
@@ -129,16 +130,21 @@ pub async fn fetch_yahoo_quote(
 
     let as_of = unix_timestamp_to_rfc3339(timestamp)?;
 
-    let currency = result
-        .meta
-        .currency
-        .as_deref()
-        .and_then(|c| Currency::try_from(c).ok())
-        .unwrap_or(Currency::Usd);
+    let (price, currency) = match result.meta.currency.as_deref() {
+        // London shares are quoted in pence
+        Some("GBp" | "GBX") => (pence_to_pounds(price)?, Currency::Gbp),
+        code => (price, parse_quote_currency(code, symbol)?),
+    };
 
     Ok(AssetQuote {
         price,
         currency,
         as_of,
     })
+}
+
+fn pence_to_pounds(price: AssetUnitPrice) -> Result<AssetUnitPrice, AssetPriceRefreshError> {
+    // Prices are stored with 6 decimals
+    let pounds = (price.as_decimal() / Decimal::ONE_HUNDRED).round_dp(6);
+    AssetUnitPrice::try_from(pounds.to_string().as_str()).map_err(AssetPriceRefreshError::from)
 }

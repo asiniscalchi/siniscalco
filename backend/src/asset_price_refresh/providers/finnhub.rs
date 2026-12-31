@@ -46,6 +46,7 @@ pub async fn fetch_finnhub_quote(
     api_key: &str,
     symbol: &str,
 ) -> Result<AssetQuote, AssetPriceRefreshError> {
+    let currency = super::currency_from_symbol(symbol)?;
     let url = format!("{}/api/v1/quote", base_url.trim_end_matches('/'));
     let payload = fetch_json::<FinnhubQuoteResponse>(
         client
@@ -80,7 +81,7 @@ pub async fn fetch_finnhub_quote(
 
     Ok(AssetQuote {
         price,
-        currency: super::currency_from_symbol(symbol),
+        currency,
         as_of,
     })
 }
