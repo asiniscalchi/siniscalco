@@ -5624,6 +5624,14 @@ async fn historical_lookups_match_sqlite_dates_every_day() {
 
     let pool = test_pool().await;
     let (_, asset) = opening_fx_fixture(&pool).await;
+    // The earliest later rate for January 1 is dated January 1 locally but January 2 in UTC.
+    sqlx::query(
+        "INSERT INTO fx_rate_history(from_currency,to_currency,rate,recorded_at)
+         VALUES ('USD','EUR',100,'2025-01-01T23:59:59-08:00')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let suffixes = [
         "00:00:00Z",
         "23:59:59+00:00",
