@@ -1,5 +1,8 @@
+use std::collections::BTreeMap;
+
 use sqlx::{Row, SqlitePool};
 
+use crate::storage::cost_basis::load_asset_average_costs;
 use crate::storage::records::*;
 use crate::storage::{
     AssetId, AssetName, AssetQuantity, AssetSymbol, AssetType, AssetUnitPrice, Currency,
@@ -55,21 +58,6 @@ pub async fn list_assets(pool: &SqlitePool) -> Result<Vec<AssetRecord>, StorageE
                 WHERE asset_id = assets.id
             ) as total_quantity,
             (
-                SELECT CASE WHEN MIN(currency_code) = MAX(currency_code) THEN
-                    CAST(
-                        SUM(CAST(quantity AS REAL) * CAST(unit_price AS REAL))
-                        / NULLIF(CAST(SUM(quantity) AS REAL), 0.0)
-                    AS INTEGER)
-                ELSE NULL END
-                FROM asset_transactions
-                WHERE asset_id = assets.id AND transaction_type IN ('BUY', 'OPENING')
-                             ) as avg_cost_basis,
-            (
-                SELECT CASE WHEN MIN(currency_code) = MAX(currency_code) THEN MIN(currency_code) ELSE NULL END
-                FROM asset_transactions
-                WHERE asset_id = assets.id AND transaction_type IN ('BUY', 'OPENING')
-                             ) as avg_cost_basis_currency,
-            (
                 SELECT price FROM asset_price_history
                 WHERE asset_id = assets.id AND recorded_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-24 hours')
                 ORDER BY recorded_at DESC LIMIT 1
@@ -90,7 +78,11 @@ pub async fn list_assets(pool: &SqlitePool) -> Result<Vec<AssetRecord>, StorageE
     .fetch_all(pool)
     .await?;
 
-    rows.into_iter().map(map_asset_row).collect()
+    let average_costs = load_asset_average_costs(pool, None).await?;
+
+    rows.into_iter()
+        .map(|row| map_asset_row(row, &average_costs))
+        .collect()
 }
 
 pub async fn get_asset(pool: &SqlitePool, asset_id: AssetId) -> Result<AssetRecord, StorageError> {
@@ -115,21 +107,6 @@ pub async fn get_asset(pool: &SqlitePool, asset_id: AssetId) -> Result<AssetReco
                 WHERE asset_id = assets.id
             ) as total_quantity,
             (
-                SELECT CASE WHEN MIN(currency_code) = MAX(currency_code) THEN
-                    CAST(
-                        SUM(CAST(quantity AS REAL) * CAST(unit_price AS REAL))
-                        / NULLIF(CAST(SUM(quantity) AS REAL), 0.0)
-                    AS INTEGER)
-                ELSE NULL END
-                FROM asset_transactions
-                WHERE asset_id = assets.id AND transaction_type IN ('BUY', 'OPENING')
-                             ) as avg_cost_basis,
-            (
-                SELECT CASE WHEN MIN(currency_code) = MAX(currency_code) THEN MIN(currency_code) ELSE NULL END
-                FROM asset_transactions
-                WHERE asset_id = assets.id AND transaction_type IN ('BUY', 'OPENING')
-                             ) as avg_cost_basis_currency,
-            (
                 SELECT price FROM asset_price_history
                 WHERE asset_id = assets.id AND recorded_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-24 hours')
                 ORDER BY recorded_at DESC LIMIT 1
@@ -151,7 +128,9 @@ pub async fn get_asset(pool: &SqlitePool, asset_id: AssetId) -> Result<AssetReco
     .fetch_one(pool)
     .await?;
 
-    map_asset_row(row)
+    let average_costs = load_asset_average_costs(pool, Some(asset_id)).await?;
+
+    map_asset_row(row, &average_costs)
 }
 
 pub async fn update_asset(
@@ -202,25 +181,20 @@ pub async fn delete_asset(pool: &SqlitePool, asset_id: AssetId) -> Result<(), St
     Ok(())
 }
 
-fn map_asset_row(row: sqlx::sqlite::SqliteRow) -> Result<AssetRecord, StorageError> {
+fn map_asset_row(
+    row: sqlx::sqlite::SqliteRow,
+    average_costs: &BTreeMap<AssetId, (AssetUnitPrice, Currency)>,
+) -> Result<AssetRecord, StorageError> {
+    let id = AssetId::try_from(row.get::<i64, _>("id"))?;
+    let (avg_cost_basis, avg_cost_basis_currency) = average_costs.get(&id).copied().unzip();
     let total_quantity = row
         .get::<Option<i64>, _>("total_quantity")
         .filter(|&q| q > 0)
         .map(AssetQuantity::from_scaled_i64)
         .transpose()?;
 
-    let avg_cost_basis = row
-        .get::<Option<i64>, _>("avg_cost_basis")
-        .map(AssetUnitPrice::from_scaled_i64)
-        .transpose()?;
-
-    let avg_cost_basis_currency = row
-        .get::<Option<String>, _>("avg_cost_basis_currency")
-        .map(|c| Currency::try_from(c.as_str()))
-        .transpose()?;
-
     Ok(AssetRecord {
-        id: AssetId::try_from(row.get::<i64, _>("id"))?,
+        id,
         symbol: AssetSymbol::try_from(row.get::<&str, _>("symbol"))?,
         name: AssetName::try_from(row.get::<&str, _>("name"))?,
         asset_type: AssetType::try_from(row.get::<&str, _>("asset_type"))?,
