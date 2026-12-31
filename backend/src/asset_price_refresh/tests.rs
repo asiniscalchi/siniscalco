@@ -1,6 +1,10 @@
-use std::{str::FromStr, time::Duration};
+use std::{
+    str::FromStr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
-use axum::{Json, Router, routing::any};
+use axum::{Json, Router, extract::RawQuery, routing::any};
 use clap::Parser;
 use reqwest::Client;
 use serde_json::json;
@@ -12,7 +16,8 @@ use super::{
     providers::{
         fetch_alpha_vantage_quote, fetch_coingecko_quote, fetch_eodhd_quote, fetch_finnhub_quote,
         fetch_fmp_quote, fetch_marketstack_quote, fetch_openfigi_tickers, fetch_polygon_quote,
-        fetch_tiingo_quote, fetch_twelve_data_quote, yahoo::fetch_yahoo_quote,
+        fetch_tiingo_quote, fetch_twelve_data_quote, itick::fetch_itick_quote,
+        yahoo::fetch_yahoo_quote,
     },
     refresh_asset_prices, refresh_single_asset_price,
 };
@@ -1719,6 +1724,8 @@ async fn yahoo_finance_quote_converts_pence_to_pounds() {
         ("GBp", 72.46, "0.7246"),
         ("GBp", 110.1, "1.101"),
         ("GBp", 123.45678, "1.234568"),
+        ("GBp", 0.0001234, "0.000001"),
+        ("GBp", 123.4567891, "1.234568"),
         ("GBP", 500.0, "500"),
     ] {
         let base_url = start_test_server_at(
@@ -2083,6 +2090,16 @@ async fn refuses_symbols_on_exchanges_without_a_supported_currency() {
         "BHP.AX",
         "VOLV-B.ST",
         "STOCK.XX",
+        "NPN.J",
+        "STOCK.N",
+        "STOCK.1",
+        "STOCK.-",
+        "STOCK.",
+        "CEZ.PR",
+        "STOCK.PR1",
+        // Suffixes are case-sensitive
+        "SAP.de",
+        "brk.b",
     ] {
         let error = fetch_fmp_quote(&Client::new(), &base_url, "test-key", symbol)
             .await
@@ -2104,7 +2121,8 @@ async fn infers_currency_for_us_and_supported_european_symbols() {
         ("NOVN.VX".to_string(), Currency::Chf),
     ];
     for symbol in [
-        "AAPL", "AAPL.US", "BRK.A", "BRK.B", "BRK-B", "BAC.PR.K", "ACHR.WS",
+        "AAPL", "AAPL.US", "BRK.A", "BRK.B", "BRK-B", "BF.A", "LEN.B", "ACHR.U", "ACHR.WS",
+        "BAC.PR.K", "BAC.PR.L", "BAC.PR.F", "BAC.PR.T", "JPM.PRM", "JPM.PRL",
     ] {
         cases.push((symbol.to_string(), Currency::Usd));
     }
@@ -2120,5 +2138,76 @@ async fn infers_currency_for_us_and_supported_european_symbols() {
             .expect("quote fetch should succeed");
 
         assert_eq!(quote.currency, expected, "{symbol}");
+    }
+}
+
+/// Serves an iTick quote for any request and records the query strings received.
+async fn start_itick_server() -> (String, Arc<Mutex<Vec<String>>>) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let recorded = requests.clone();
+    let app = Router::new().route(
+        "/stock/quotes",
+        any(move |RawQuery(query): RawQuery| {
+            recorded.lock().unwrap().push(query.unwrap_or_default());
+            async { Json(json!({"code": 0, "data": {"X": {"ld": 100.0, "t": 1742817600000_i64}}})) }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener should bind");
+    let address = listener.local_addr().expect("listener should expose addr");
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("server should run");
+    });
+
+    (format!("http://{address}"), requests)
+}
+
+#[tokio::test]
+async fn itick_queries_the_region_matching_the_inferred_currency() {
+    let (base_url, requests) = start_itick_server().await;
+
+    for (symbol, query, currency) in [
+        ("AAPL", "region=US&codes=AAPL", Currency::Usd),
+        ("AAPL.US", "region=US&codes=AAPL", Currency::Usd),
+        ("GRID.MI", "region=IT&codes=GRID", Currency::Eur),
+        ("ASML.AS", "region=NL&codes=ASML", Currency::Eur),
+        ("AIR.PA", "region=FR&codes=AIR", Currency::Eur),
+        ("SAP.DE", "region=DE&codes=SAP", Currency::Eur),
+        ("SAP.F", "region=DE&codes=SAP", Currency::Eur),
+        ("EDP.LS", "region=PT&codes=EDP", Currency::Eur),
+        ("VOD.L", "region=GB&codes=VOD", Currency::Gbp),
+        ("VOD.IL", "region=GB&codes=VOD", Currency::Gbp),
+        ("NESN.SW", "region=CH&codes=NESN", Currency::Chf),
+        ("NOVN.VX", "region=CH&codes=NOVN", Currency::Chf),
+    ] {
+        let quote = fetch_itick_quote(&Client::new(), &base_url, "test-key", symbol)
+            .await
+            .expect("quote fetch should succeed");
+
+        assert_eq!(quote.currency, currency, "{symbol}");
+        assert_eq!(requests.lock().unwrap().pop().unwrap(), query, "{symbol}");
+    }
+}
+
+#[tokio::test]
+async fn itick_refuses_symbols_it_cannot_identify_without_requesting_them() {
+    let (base_url, requests) = start_itick_server().await;
+
+    for symbol in [
+        // US share classes, units, warrants and preferred shares: undocumented format
+        "LEN.B", "BRK.B.US", "ACHR.WS", "ACHR.U", "JPM.PRM", "BAC.PR.K", "BAC.PR.L", "BAC.PR.F",
+        // European exchanges without a documented iTick region
+        "STOCK.BE", "STOCK.IR", "STOCK.HE", "STOCK.VI", "STOCK.AT",
+        // Suffixes are case-sensitive
+        "SAP.de",
+    ] {
+        let result = fetch_itick_quote(&Client::new(), &base_url, "test-key", symbol).await;
+
+        assert_eq!(*requests.lock().unwrap(), Vec::<String>::new(), "{symbol}");
+        let error = result.expect_err("symbol should be refused").to_string();
+        assert!(error.contains(symbol), "{error}");
     }
 }
