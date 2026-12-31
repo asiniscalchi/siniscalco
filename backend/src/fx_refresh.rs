@@ -130,6 +130,14 @@ pub async fn refresh_fx_rates(
     Ok(())
 }
 
+fn fx_request_error(error: reqwest::Error) -> FxRefreshError {
+    if error.is_timeout() {
+        FxRefreshError::Provider("FX refresh failed: provider request timed out".into())
+    } else {
+        FxRefreshError::Provider(format!("FX refresh failed: {error}"))
+    }
+}
+
 pub async fn fetch_frankfurter_rates(
     client: &Client,
     config: &FxRefreshConfig,
@@ -145,7 +153,7 @@ pub async fn fetch_frankfurter_rates(
         .query(&[("symbols", symbols.as_str())])
         .send()
         .await
-        .map_err(|error| FxRefreshError::Provider(format!("FX refresh failed: {error}")))?;
+        .map_err(fx_request_error)?;
 
     if !response.status().is_success() {
         return Err(FxRefreshError::Provider(format!(
@@ -157,7 +165,7 @@ pub async fn fetch_frankfurter_rates(
     let payload = response
         .json::<FrankfurterLatestResponse>()
         .await
-        .map_err(|error| FxRefreshError::Provider(format!("FX refresh failed: {error}")))?;
+        .map_err(fx_request_error)?;
 
     Currency::supported_non_base()
         .into_iter()

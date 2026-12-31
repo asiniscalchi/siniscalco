@@ -92,10 +92,14 @@ pub use storage::{
 };
 
 pub fn new_http_client() -> reqwest::Client {
+    use std::time::Duration;
+
     reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .expect("failed to build provider HTTP client")
 }
 
 #[cfg(test)]
