@@ -304,6 +304,10 @@ impl Config {
         lines.join("\n")
     }
 
+    pub fn allowed_hosts(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     pub fn fx_refresh_config(&self) -> FxRefreshConfig {
         FxRefreshConfig {
             refresh_interval: Duration::from_secs(self.refresh_interval_secs),
@@ -378,5 +382,21 @@ mod tests {
 
         assert_eq!(price_config.refresh_interval, Duration::from_secs(60));
         assert_eq!(fx_config.refresh_interval, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn no_extra_hosts_are_allowed_by_default() {
+        for args in [&["siniscalco"][..], &["siniscalco", "--allowed-hosts", ""]] {
+            let config = Config::try_parse_from(args).expect("config should parse");
+            assert!(config.allowed_hosts().is_empty());
+        }
+    }
+
+    #[test]
+    fn extra_hosts_are_comma_separated_names() {
+        let config =
+            Config::try_parse_from(["siniscalco", "--allowed-hosts", "nas.local, My-Server,"])
+                .expect("config should parse");
+        assert_eq!(config.allowed_hosts(), ["nas.local", "My-Server"]);
     }
 }

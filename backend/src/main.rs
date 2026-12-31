@@ -46,6 +46,7 @@ async fn main() {
         http_client: http_client.clone(),
         config_markdown: config.to_markdown(),
         web_dir,
+        allowed_hosts: config.allowed_hosts(),
     });
     let address = SocketAddr::from(([0, 0, 0, 0], config.port));
 
