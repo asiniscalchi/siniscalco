@@ -97,7 +97,8 @@ async fn upsert_fx_rate_in_transaction(
     insert_fx_rate_history_if_changed(transaction, &input, updated_at).await
 }
 
-/// Skips a rate equal to the latest record of the pair, unless it was observed before that record.
+/// Skips a rate equal to the record of the pair that precedes it, if both have the same UTC day.
+/// Lookups work by day, so every day needs a record. Keep the rule in sync with migration 0009.
 async fn insert_fx_rate_history_if_changed(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     input: &UpsertFxRateInput,
@@ -112,11 +113,11 @@ async fn insert_fx_rate_history_if_changed(
             FROM (
                 SELECT rate, recorded_at
                 FROM fx_rate_history
-                WHERE from_currency = ?1 AND to_currency = ?2
+                WHERE from_currency = ?1 AND to_currency = ?2 AND recorded_at <= ?4
                 ORDER BY recorded_at DESC, id DESC
                 LIMIT 1
             )
-            WHERE rate = ?3 AND recorded_at <= ?4
+            WHERE rate = ?3 AND date(recorded_at) = date(?4)
         )
         "#,
     )
