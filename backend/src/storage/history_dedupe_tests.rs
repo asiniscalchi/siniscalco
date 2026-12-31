@@ -863,7 +863,7 @@ async fn migration_time_on_a_large_database() {
         sizes[0], sizes[1]
     );
     assert!(prices < 240_000);
-    // At least one record per pair on each of the 116 days, plus the changes.
-    assert!((348..450).contains(&rates));
+    // Per pair: 116 days, 83 changes (4 of them at midnight, already counted) and the last record.
+    assert_eq!(rates, 3 * (116 + 83 - 4 + 1));
     assert!(elapsed.as_secs() < 30);
 }
