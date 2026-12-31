@@ -12,6 +12,9 @@ Frontend: React + Vite + Tailwind + shadcn
 - run backend: `cargo run`
 - test: `cargo test && npm test`
 
+Rust is pinned in the root `rust-toolchain.toml` for local development, CI, and Docker.
+To upgrade, set `channel` to an exact release and rerun the backend and codegen checks.
+
 ## Branch Naming
 - `feature/<short-description>`
 - `fix/<short-description>`
