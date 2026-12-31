@@ -37,8 +37,23 @@ pub async fn upsert_asset_price(
     .execute(&mut *transaction)
     .await?;
 
+    // Skip a copy of the latest record. A new market timestamp is a new record even at the same price.
     sqlx::query(
-        "INSERT INTO asset_price_history (asset_id, price, currency_code, recorded_at) VALUES (?, ?, ?, ?)",
+        r#"
+        INSERT INTO asset_price_history (asset_id, price, currency_code, recorded_at)
+        SELECT ?1, ?2, ?3, ?4
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM (
+                SELECT price, currency_code, recorded_at
+                FROM asset_price_history
+                WHERE asset_id = ?1
+                ORDER BY recorded_at DESC, id DESC
+                LIMIT 1
+            )
+            WHERE price = ?2 AND currency_code = ?3 AND recorded_at = ?4
+        )
+        "#,
     )
     .bind(input.asset_id.as_i64())
     .bind(input.price.as_scaled_i64())

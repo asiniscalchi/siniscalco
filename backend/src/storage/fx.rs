@@ -62,15 +62,7 @@ async fn upsert_fx_rate_at(
     .execute(&mut *transaction)
     .await?;
 
-    sqlx::query(
-        "INSERT INTO fx_rate_history (from_currency, to_currency, rate, recorded_at) VALUES (?, ?, ?, ?)",
-    )
-    .bind(input.from_currency.as_str())
-    .bind(input.to_currency.as_str())
-    .bind(input.rate.as_scaled_i64())
-    .bind(updated_at)
-    .execute(&mut *transaction)
-    .await?;
+    insert_fx_rate_history_if_changed(&mut transaction, &input, updated_at).await?;
 
     transaction.commit().await?;
 
@@ -102,13 +94,36 @@ async fn upsert_fx_rate_in_transaction(
     .execute(&mut **transaction)
     .await?;
 
+    insert_fx_rate_history_if_changed(transaction, &input, updated_at).await
+}
+
+/// Skips a rate equal to the latest record of the pair, unless it was observed before that record.
+async fn insert_fx_rate_history_if_changed(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    input: &UpsertFxRateInput,
+    recorded_at: &str,
+) -> Result<(), StorageError> {
     sqlx::query(
-        "INSERT INTO fx_rate_history (from_currency, to_currency, rate, recorded_at) VALUES (?, ?, ?, ?)",
+        r#"
+        INSERT INTO fx_rate_history (from_currency, to_currency, rate, recorded_at)
+        SELECT ?1, ?2, ?3, ?4
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM (
+                SELECT rate, recorded_at
+                FROM fx_rate_history
+                WHERE from_currency = ?1 AND to_currency = ?2
+                ORDER BY recorded_at DESC, id DESC
+                LIMIT 1
+            )
+            WHERE rate = ?3 AND recorded_at <= ?4
+        )
+        "#,
     )
     .bind(input.from_currency.as_str())
     .bind(input.to_currency.as_str())
     .bind(input.rate.as_scaled_i64())
-    .bind(updated_at)
+    .bind(recorded_at)
     .execute(&mut **transaction)
     .await?;
 
