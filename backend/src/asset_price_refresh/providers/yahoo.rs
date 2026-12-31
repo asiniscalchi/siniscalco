@@ -119,8 +119,7 @@ pub async fn fetch_yahoo_quote(
         )
     })?;
 
-    let price = AssetUnitPrice::try_from(price_f64.to_string().as_str())
-        .map_err(AssetPriceRefreshError::from)?;
+    let price = price_f64.to_string();
 
     let timestamp = result.meta.regular_market_time.ok_or_else(|| {
         AssetPriceRefreshError::Provider(
@@ -132,19 +131,21 @@ pub async fn fetch_yahoo_quote(
 
     let (price, currency) = match result.meta.currency.as_deref() {
         // London shares are quoted in pence
-        Some("GBp" | "GBX") => (pence_to_pounds(price)?, Currency::Gbp),
+        Some("GBp" | "GBX") => (pence_to_pounds(&price)?, Currency::Gbp),
         code => (price, parse_quote_currency(code, symbol)?),
     };
 
     Ok(AssetQuote {
-        price,
+        price: AssetUnitPrice::try_from(price.as_str())?,
         currency,
         as_of,
     })
 }
 
-fn pence_to_pounds(price: AssetUnitPrice) -> Result<AssetUnitPrice, AssetPriceRefreshError> {
+fn pence_to_pounds(pence: &str) -> Result<String, AssetPriceRefreshError> {
+    let pence = pence.parse::<Decimal>().map_err(|error| {
+        AssetPriceRefreshError::Provider(format!("asset price refresh failed: {error}"))
+    })?;
     // Prices are stored with 6 decimals
-    let pounds = (price.as_decimal() / Decimal::ONE_HUNDRED).round_dp(6);
-    AssetUnitPrice::try_from(pounds.to_string().as_str()).map_err(AssetPriceRefreshError::from)
+    Ok((pence / Decimal::ONE_HUNDRED).round_dp(6).to_string())
 }
