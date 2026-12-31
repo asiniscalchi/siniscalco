@@ -21,6 +21,10 @@ pub struct Config {
     #[arg(long, env = "WEB_DIR", default_value = "web/dist")]
     pub web_dir: String,
 
+    /// Comma-separated host names the app can be opened with, besides localhost and IP addresses
+    #[arg(long, env = "ALLOWED_HOSTS", default_value = "")]
+    pub allowed_hosts: String,
+
     /// Frankfurter API base URL for FX rate refresh
     #[arg(
         long,
@@ -305,7 +309,10 @@ impl Config {
     }
 
     pub fn allowed_hosts(&self) -> Vec<String> {
-        Vec::new()
+        self.allowed_hosts
+            .split(',')
+            .filter_map(|host| non_empty(Some(host)))
+            .collect()
     }
 
     pub fn fx_refresh_config(&self) -> FxRefreshConfig {

@@ -7,6 +7,7 @@ mod graphql;
 mod logging;
 pub mod mcp_server;
 mod portfolio_snapshot_job;
+mod request_guard;
 pub mod storage;
 
 // ── Configuration & startup ──────────────────────────────────────────────────

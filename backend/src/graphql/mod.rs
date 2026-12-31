@@ -2,7 +2,7 @@ mod mutation;
 mod query;
 mod types;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use async_graphql::{EmptySubscription, Schema};
 use async_graphql_axum::GraphQL;
@@ -10,8 +10,9 @@ use axum::{
     Json, Router,
     extract::State,
     http::{StatusCode, header},
+    middleware::{from_fn, from_fn_with_state},
     response::IntoResponse,
-    routing::{any, get},
+    routing::{any, any_service, get},
 };
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -21,7 +22,10 @@ use tracing::{info, warn};
 use mutation::MutationRoot;
 use query::QueryRoot;
 
-use crate::{AssetPriceRefreshConfig, SharedFxRefreshStatus};
+use crate::{
+    AssetPriceRefreshConfig, SharedFxRefreshStatus,
+    request_guard::{require_json_post, require_known_host, require_same_origin},
+};
 
 pub type AppSchema = Schema<QueryRoot, MutationRoot, EmptySubscription>;
 
@@ -82,12 +86,18 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/version", get(version))
         .route("/config", get(config_summary))
-        .route_service("/graphql", GraphQL::new(schema))
+        .route(
+            "/graphql",
+            any_service(GraphQL::new(schema))
+                .layer(from_fn(require_json_post))
+                .layer(from_fn(require_same_origin)),
+        )
         .with_state(state.clone());
 
     let mut router: Router<AppState> = Router::new().nest("/api", api_router).nest_service(
         "/mcp",
-        crate::mcp_server::build_mcp_service(state.pool.clone()),
+        any_service(crate::mcp_server::build_mcp_service(state.pool.clone()))
+            .layer(from_fn(require_same_origin)),
     );
 
     if let Some(web_dir) = state.web_dir.as_deref() {
@@ -106,7 +116,11 @@ pub fn build_router_with_state(state: AppState) -> Router {
         router = router.fallback(spa_fallback);
     }
 
-    router.layer(TraceLayer::new_for_http()).with_state(state)
+    let allowed_hosts: Arc<[String]> = state.allowed_hosts.clone().into();
+    router
+        .layer(from_fn_with_state(allowed_hosts, require_known_host))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
 }
 
 async fn spa_fallback(State(state): State<AppState>) -> impl IntoResponse {

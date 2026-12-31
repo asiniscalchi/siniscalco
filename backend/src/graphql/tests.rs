@@ -3375,6 +3375,12 @@ impl std::io::Write for LogBuffer {
 
 #[tokio::test]
 async fn rejections_are_logged_without_request_contents() {
+    let app = build_router(test_pool().await);
+    // tracing caches whether a log statement is enabled the first time any thread reaches it, and
+    // tests running in parallel have no subscriber. Reach it once now, so that installing the
+    // subscriber below refreshes the cache.
+    post_graphql(&app, &[("host", "evil.example")]).await;
+
     let logs = LogBuffer::default();
     let writer = logs.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -3384,7 +3390,6 @@ async fn rejections_are_logged_without_request_contents() {
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
 
-    let app = build_router(test_pool().await);
     let host = ("host", LAN_HOST);
     let text = ("content-type", "text/plain");
     post_graphql(&app, &[("host", "evil.example")]).await;
@@ -3397,5 +3402,7 @@ async fn rejections_are_logged_without_request_contents() {
     assert_eq!(logs.matches("rejected request").count(), 4, "{logs}");
     assert!(logs.contains("evil.example"), "{logs}");
     assert!(logs.contains("https://foreign.example"), "{logs}");
+    assert!(logs.contains(r#"path="/mcp""#), "{logs}");
+    assert!(logs.contains(r#"path="/api/graphql""#), "{logs}");
     assert!(!logs.contains("secret-marker"), "{logs}");
 }
