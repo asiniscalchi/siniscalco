@@ -107,6 +107,7 @@ async fn list_tools_returns_remaining_tool_set() {
             "delete_account",
             "delete_asset",
             "delete_transaction",
+            "delete_transfer",
             "list_accounts",
             "list_assets",
             "list_transactions",
