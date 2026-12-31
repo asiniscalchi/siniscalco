@@ -25,7 +25,8 @@ export default defineConfig({
   server: {
     proxy: {
       // Local development only: forward API calls to the backend started with `cargo run`.
-      "/api": "http://127.0.0.1:3000",
+      // Keep the browser's Host header: the backend refuses requests whose Origin does not match it.
+      "/api": { target: "http://127.0.0.1:3000", changeOrigin: false },
     },
   },
   define: {
