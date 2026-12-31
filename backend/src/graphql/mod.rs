@@ -39,6 +39,7 @@ pub struct AppState {
     pub http_client: reqwest::Client,
     pub config_markdown: String,
     pub web_dir: Option<PathBuf>,
+    pub allowed_hosts: Vec<String>,
 }
 
 pub fn build_schema(
@@ -65,6 +66,7 @@ pub fn build_router(pool: SqlitePool) -> Router {
         http_client: crate::new_http_client(),
         config_markdown: config.to_markdown(),
         web_dir: None,
+        allowed_hosts: config.allowed_hosts(),
     })
 }
 
