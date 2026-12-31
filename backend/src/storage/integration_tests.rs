@@ -210,6 +210,65 @@ async fn creates_account_without_balance() {
 }
 
 #[tokio::test]
+async fn previous_close_uses_latest_price_at_least_24_hours_old() {
+    let pool = test_pool().await;
+
+    let asset_id = create_asset(
+        &pool,
+        CreateAssetInput {
+            symbol: asset_symbol("VTI"),
+            name: asset_name("Vanguard Total Stock Market ETF"),
+            asset_type: AssetType::Etf,
+            quote_symbol: None,
+            isin: None,
+        },
+    )
+    .await
+    .expect("asset insert should succeed");
+
+    for (age, price, currency, expected) in [
+        ("-23 hours", "4", Currency::Usd, None),
+        ("-50 hours", "1", Currency::Usd, Some(("1", Currency::Usd))),
+        ("-25 hours", "2", Currency::Eur, Some(("2", Currency::Eur))),
+        ("0 hours", "3", Currency::Usd, Some(("2", Currency::Eur))),
+        ("-24 hours", "5", Currency::Usd, Some(("5", Currency::Usd))),
+    ] {
+        let as_of = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)")
+            .bind(age)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        upsert_asset_price(
+            &pool,
+            UpsertAssetPriceInput {
+                asset_id,
+                price: asset_unit_price(price),
+                currency,
+                as_of,
+            },
+        )
+        .await
+        .unwrap();
+
+        for asset in [
+            list_assets(&pool).await.unwrap().remove(0),
+            super::get_asset(&pool, asset_id).await.unwrap(),
+        ] {
+            assert_eq!(
+                asset.previous_close,
+                expected.map(|(p, _)| asset_unit_price(p)),
+                "{age}"
+            );
+            assert_eq!(
+                asset.previous_close_currency,
+                expected.map(|(_, c)| c),
+                "{age}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn upsert_asset_price_records_history_and_exposes_previous_close() {
     let pool = test_pool().await;
 
