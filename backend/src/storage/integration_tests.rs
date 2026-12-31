@@ -5459,3 +5459,126 @@ async fn opening_fx_lookup_errors_roll_back_create_and_cash_reversal() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn cash_history_follows_dated_deposits_and_withdrawals() {
+    let pool = test_pool().await;
+    let account_id = opening_fx_account(&pool, "Cash").await;
+    seed_balance(&pool, account_id, Currency::Eur, amt("1000")).await;
+    for day in 1..=10 {
+        insert_portfolio_snapshot_if_missing(
+            &pool,
+            amt("1000"),
+            Currency::Eur,
+            &format!("2025-12-{day:02}T10:00:00Z"),
+        )
+        .await
+        .unwrap();
+    }
+    for (date, amount, first, last) in [
+        ("2025-11-15", "500", "1500", "1500"),
+        ("2025-12-10", "-200", "1500", "1300"),
+        ("2025-12-11", "100", "1500", "1300"),
+        ("2025-12-01", "-2000", "1500", "1300"),
+    ] {
+        create_cash_movement(
+            &pool,
+            CreateCashMovementInput {
+                account_id,
+                currency: Currency::Eur,
+                amount: amt(amount),
+                date: trade_date(date),
+                notes: None,
+            },
+        )
+        .await
+        .unwrap();
+        let snapshots = list_portfolio_snapshots(&pool, Currency::Eur)
+            .await
+            .unwrap();
+        assert_eq!(snapshots.len(), 10);
+        for (day, snapshot) in (1..=10).zip(snapshots) {
+            assert_eq!(
+                snapshot.total_value,
+                amt(if day == 10 { last } else { first })
+            );
+            assert_eq!(snapshot.recorded_at, format!("2025-12-{day:02}T10:00:00Z"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn cash_history_tracks_cross_currency_transfer_and_deletion() {
+    let pool = test_pool().await;
+    let from_account_id = opening_fx_account(&pool, "Bank").await;
+    let to_account_id = opening_fx_account(&pool, "Broker").await;
+    seed_balance(&pool, from_account_id, Currency::Eur, amt("1000")).await;
+    sqlx::query(
+        "INSERT INTO fx_rate_history (from_currency, to_currency, rate, recorded_at)
+         VALUES ('USD', 'EUR', 800000, '2025-12-02T12:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for day in ["01", "02"] {
+        insert_portfolio_snapshot_if_missing(
+            &pool,
+            amt("1000"),
+            Currency::Eur,
+            &format!("2025-12-{day}T10:00:00Z"),
+        )
+        .await
+        .unwrap();
+    }
+    let transfer = create_transfer(
+        &pool,
+        CreateTransferInput {
+            from_account_id,
+            to_account_id,
+            from_currency: Currency::Eur,
+            from_amount: amt("100"),
+            to_currency: Currency::Usd,
+            to_amount: amt("110"),
+            transfer_date: trade_date("2025-12-01"),
+            notes: None,
+        },
+    )
+    .await
+    .unwrap();
+    let snapshots = list_portfolio_snapshots(&pool, Currency::Eur)
+        .await
+        .unwrap();
+    assert_eq!(snapshots[0].total_value, amt("1000"));
+    assert_eq!(snapshots[0].recorded_at, "2025-12-01T10:00:00Z");
+    assert_eq!(snapshots[1].total_value, amt("988"));
+
+    delete_transfer(&pool, transfer.id).await.unwrap();
+    let restored = list_portfolio_snapshots(&pool, Currency::Eur)
+        .await
+        .unwrap();
+    assert_eq!(restored[1].total_value, amt("1000"));
+    assert_eq!(restored[1].recorded_at, snapshots[1].recorded_at);
+}
+
+#[tokio::test]
+async fn cash_history_write_failure_keeps_the_deposit() {
+    let pool = test_pool().await;
+    let account = opening_fx_account(&pool, "Bank").await;
+    insert_portfolio_snapshot_if_missing(&pool, amt("10"), Currency::Eur, "2025-12-01T10:00:00Z")
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_update BEFORE UPDATE ON portfolio_snapshots
+         BEGIN SELECT RAISE(ABORT, 'snapshot write failed'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    seed_balance(&pool, account, Currency::Eur, amt("500")).await;
+    let balances = list_account_balances(&pool, account).await.unwrap();
+    assert_eq!(balances[0].amount, amt("500"));
+    let snapshots = list_portfolio_snapshots(&pool, Currency::Eur)
+        .await
+        .unwrap();
+    assert_eq!(snapshots[0].total_value, amt("10"));
+}
