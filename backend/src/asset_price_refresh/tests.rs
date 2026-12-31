@@ -14,11 +14,11 @@ use super::{
         fetch_fmp_quote, fetch_marketstack_quote, fetch_openfigi_tickers, fetch_polygon_quote,
         fetch_tiingo_quote, fetch_twelve_data_quote, yahoo::fetch_yahoo_quote,
     },
-    refresh_asset_prices,
+    refresh_asset_prices, refresh_single_asset_price,
 };
 use crate::{
-    AssetType, Config, CreateAssetInput, Currency, UpsertAssetQuoteSourceInput, get_asset, init_db,
-    upsert_asset_quote_source,
+    AssetId, AssetType, Config, CreateAssetInput, Currency, UpsertAssetPriceInput,
+    UpsertAssetQuoteSourceInput, get_asset, init_db, upsert_asset_price, upsert_asset_quote_source,
 };
 
 async fn test_pool() -> sqlx::SqlitePool {
@@ -34,6 +34,38 @@ async fn test_pool() -> sqlx::SqlitePool {
 
     init_db(&pool).await.expect("database should initialize");
     pool
+}
+
+async fn create_stock(pool: &sqlx::SqlitePool, symbol: &str) -> AssetId {
+    crate::create_asset(
+        pool,
+        CreateAssetInput {
+            symbol: symbol.try_into().unwrap(),
+            name: symbol.try_into().unwrap(),
+            asset_type: AssetType::Stock,
+            quote_symbol: None,
+            isin: None,
+        },
+    )
+    .await
+    .expect("asset should be created")
+}
+
+fn yahoo_only_config(yahoo_base_url: String) -> AssetPriceRefreshConfig {
+    let mut config = Config::parse_from(["siniscalco"]).asset_price_refresh_config();
+    config.yahoo_finance_base_url = yahoo_base_url;
+    config.yahoo_finance_enabled = true;
+    config.twelve_data_api_key = None;
+    config.finnhub_api_key = None;
+    config.alpha_vantage_api_key = None;
+    config.polygon_api_key = None;
+    config.fmp_api_key = None;
+    config.eodhd_api_key = None;
+    config.tiingo_api_key = None;
+    config.marketstack_api_key = None;
+    config.fcsapi_api_key = None;
+    config.itick_api_key = None;
+    config
 }
 
 async fn start_test_server_at(route: &'static str, payload: serde_json::Value) -> String {
@@ -1633,30 +1665,147 @@ async fn fetches_yahoo_finance_quote() {
     assert_eq!(quote.as_of, "2025-03-24T12:00:00Z");
 }
 
+fn yahoo_chart(price: f64, currency: Option<&str>) -> serde_json::Value {
+    json!({
+        "chart": {
+            "result": [{
+                "meta": {
+                    "regularMarketPrice": price,
+                    "regularMarketTime": 1742817600,
+                    "currency": currency
+                }
+            }],
+            "error": null
+        }
+    })
+}
+
 #[tokio::test]
-async fn yahoo_finance_quote_defaults_to_usd_for_unknown_currency() {
-    let base_url = start_test_server_at(
-        "/v8/finance/chart/TEST",
-        json!({
-            "chart": {
-                "result": [{
-                    "meta": {
-                        "regularMarketPrice": 100.0,
-                        "regularMarketTime": 1742817600,
-                        "currency": "JPY"
-                    }
-                }],
-                "error": null
-            }
-        }),
+async fn yahoo_finance_quote_refuses_unsupported_currency() {
+    // Codes are case-sensitive: "gbp" is neither pounds (GBP) nor pence (GBp).
+    for currency in ["HKD", "JPY", "ZAc", "gbp", "usd"] {
+        let base_url =
+            start_test_server_at("/v8/finance/chart/TEST", yahoo_chart(100.0, Some(currency)))
+                .await;
+
+        let error = fetch_yahoo_quote(&Client::new(), &base_url, "TEST")
+            .await
+            .expect_err("unsupported currency should be refused")
+            .to_string();
+
+        assert!(error.contains(currency), "{error}");
+        assert!(error.contains("TEST"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn yahoo_finance_quote_refuses_missing_currency() {
+    let base_url = start_test_server_at("/v8/finance/chart/TEST", yahoo_chart(100.0, None)).await;
+
+    let error = fetch_yahoo_quote(&Client::new(), &base_url, "TEST")
+        .await
+        .expect_err("missing currency should be refused")
+        .to_string();
+
+    assert!(error.contains("missing currency"), "{error}");
+    assert!(error.contains("TEST"), "{error}");
+}
+
+#[tokio::test]
+async fn yahoo_finance_quote_converts_pence_to_pounds() {
+    for (currency, price, expected) in [
+        ("GBp", 500.0, "5"),
+        ("GBX", 500.0, "5"),
+        ("GBp", 72.46, "0.7246"),
+        ("GBp", 110.1, "1.101"),
+        ("GBp", 123.45678, "1.234568"),
+        ("GBP", 500.0, "500"),
+    ] {
+        let base_url = start_test_server_at(
+            "/v8/finance/chart/VOD.L",
+            yahoo_chart(price, Some(currency)),
+        )
+        .await;
+
+        let quote = fetch_yahoo_quote(&Client::new(), &base_url, "VOD.L")
+            .await
+            .expect("quote fetch should succeed");
+
+        assert_eq!(quote.price.to_string(), expected, "{price} {currency}");
+        assert_eq!(quote.currency, Currency::Gbp, "{price} {currency}");
+    }
+}
+
+#[tokio::test]
+async fn tries_next_provider_when_quote_currency_is_unsupported() {
+    let pool = test_pool().await;
+    let asset_id = create_stock(&pool, "TEST").await;
+    let yahoo_url =
+        start_test_server_at("/v8/finance/chart/TEST", yahoo_chart(100.0, Some("HKD"))).await;
+    let twelve_data_url = start_test_server_at(
+        "/quote",
+        json!({"close": "12.80", "currency": "USD", "datetime": "2026-03-25"}),
     )
     .await;
 
-    let quote = fetch_yahoo_quote(&Client::new(), &base_url, "TEST")
-        .await
-        .expect("quote fetch should succeed");
+    let mut config = yahoo_only_config(yahoo_url);
+    config.twelve_data_base_url = twelve_data_url;
+    config.twelve_data_api_key = Some("test-key".to_string());
 
-    assert_eq!(quote.currency, Currency::Usd);
+    let updated_count = refresh_asset_prices(&pool, &Client::new(), &config)
+        .await
+        .expect("refresh should succeed");
+    let asset = get_asset(&pool, asset_id).await.expect("asset should load");
+
+    assert_eq!(updated_count, 1);
+    assert_eq!(asset.current_price.unwrap().to_string(), "12.8");
+    assert_eq!(asset.current_price_currency, Some(Currency::Usd));
+    assert_eq!(asset.quote_source_provider.as_deref(), Some("twelve_data"));
+}
+
+#[tokio::test]
+async fn keeps_last_price_when_no_provider_has_a_usable_currency() {
+    let pool = test_pool().await;
+    let asset_id = create_stock(&pool, "0700.HK").await;
+    upsert_asset_price(
+        &pool,
+        UpsertAssetPriceInput {
+            asset_id,
+            price: "42.5".try_into().unwrap(),
+            currency: Currency::Eur,
+            as_of: "2025-01-01T00:00:00Z".to_string(),
+        },
+    )
+    .await
+    .expect("price should be stored");
+
+    let yahoo_url =
+        start_test_server_at("/v8/finance/chart/0700.HK", yahoo_chart(100.0, Some("HKD"))).await;
+    let fmp_url = start_test_server_at("/stable/quote", json!([{"price": 100.0}])).await;
+
+    let mut config = yahoo_only_config(yahoo_url);
+    config.fmp_base_url = fmp_url;
+    config.fmp_api_key = Some("test-key".to_string());
+
+    let updated_count = refresh_asset_prices(&pool, &Client::new(), &config)
+        .await
+        .expect("refresh should succeed");
+    let asset = get_asset(&pool, asset_id).await.expect("asset should load");
+
+    assert_eq!(updated_count, 0);
+    assert_eq!(asset.current_price.unwrap().to_string(), "42.5");
+    assert_eq!(asset.current_price_currency, Some(Currency::Eur));
+    assert_eq!(
+        asset.current_price_as_of.as_deref(),
+        Some("2025-01-01T00:00:00Z")
+    );
+
+    // This is the error the refresh loop logs as a warning.
+    let error = refresh_single_asset_price(&pool, &Client::new(), &config, asset_id)
+        .await
+        .expect_err("refresh without a usable quote should fail")
+        .to_string();
+    assert!(error.contains("0700.HK"), "{error}");
 }
 
 #[tokio::test]
@@ -1899,5 +2048,77 @@ async fn provider_timeout_allows_fallback_other_assets_and_next_refresh() {
         .expect("refresh should finish before the stalled peer disconnects")
         .unwrap();
         assert_eq!(updated, 2);
+    }
+}
+
+#[tokio::test]
+async fn twelve_data_quote_names_unsupported_currency_and_symbol() {
+    let base_url = start_test_server_at(
+        "/quote",
+        json!({"close": "100", "currency": "HKD", "datetime": "2026-03-24"}),
+    )
+    .await;
+
+    let error = fetch_twelve_data_quote(&Client::new(), &base_url, "test-key", "0700.HK")
+        .await
+        .expect_err("unsupported currency should be refused")
+        .to_string();
+
+    assert!(error.contains("HKD"), "{error}");
+    assert!(error.contains("0700.HK"), "{error}");
+}
+
+// Providers without a currency (FMP stands in for all of them)
+
+#[tokio::test]
+async fn refuses_symbols_on_exchanges_without_a_supported_currency() {
+    let base_url = start_test_server_at("/stable/quote", json!([{"price": 100.0}])).await;
+
+    for symbol in [
+        "0700.HK",
+        "7203.T",
+        "7203.t",
+        "SHOP.TO",
+        "ABC.V",
+        "BHP.AX",
+        "VOLV-B.ST",
+        "STOCK.XX",
+    ] {
+        let error = fetch_fmp_quote(&Client::new(), &base_url, "test-key", symbol)
+            .await
+            .expect_err("foreign symbol should be refused")
+            .to_string();
+
+        assert!(error.contains(symbol), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn infers_currency_for_us_and_supported_european_symbols() {
+    let base_url = start_test_server_at("/stable/quote", json!([{"price": 100.0}])).await;
+
+    let mut cases = vec![
+        ("VOD.L".to_string(), Currency::Gbp),
+        ("VOD.IL".to_string(), Currency::Gbp),
+        ("NESN.SW".to_string(), Currency::Chf),
+        ("NOVN.VX".to_string(), Currency::Chf),
+    ];
+    for symbol in [
+        "AAPL", "AAPL.US", "BRK.A", "BRK.B", "BRK-B", "BAC.PR.K", "ACHR.WS",
+    ] {
+        cases.push((symbol.to_string(), Currency::Usd));
+    }
+    for suffix in [
+        "MI", "AS", "PA", "DE", "F", "BE", "IR", "HE", "LS", "VI", "AT",
+    ] {
+        cases.push((format!("STOCK.{suffix}"), Currency::Eur));
+    }
+
+    for (symbol, expected) in cases {
+        let quote = fetch_fmp_quote(&Client::new(), &base_url, "test-key", &symbol)
+            .await
+            .expect("quote fetch should succeed");
+
+        assert_eq!(quote.currency, expected, "{symbol}");
     }
 }
