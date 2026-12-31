@@ -82,6 +82,9 @@ pub async fn recalculate_snapshots_from_date(
 
     for date in &dates {
         match compute_portfolio_value_at(pool, date, currency).await {
+            Ok(Some(value)) if value.as_scaled_i64() < 0 => {
+                warn!(date, value = %value, "keeping existing snapshot: negative recalculated portfolio value");
+            }
             Ok(Some(value)) => {
                 updates.push((date, value));
             }
