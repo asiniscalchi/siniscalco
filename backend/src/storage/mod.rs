@@ -22,6 +22,8 @@ mod currency;
 mod fx;
 mod fx_rate;
 #[cfg(test)]
+mod history_dedupe_tests;
+#[cfg(test)]
 mod integration_tests;
 mod portfolio;
 mod portfolio_account_summaries;
