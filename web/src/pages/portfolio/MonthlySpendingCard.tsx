@@ -121,7 +121,7 @@ export function MonthlySpendingCard() {
   const hasMultipleCurrencies = maxPositiveByCurrency.size > 1;
 
   return (
-    <Card className="bg-background" data-testid="monthly-spending-card">
+    <Card className="min-w-0 bg-background" data-testid="monthly-spending-card">
       <CardHeader className="border-b">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <CardTitle>Monthly spending</CardTitle>
@@ -133,7 +133,7 @@ export function MonthlySpendingCard() {
           </span>
         </div>
       </CardHeader>
-      <CardContent className="space-y-6 pb-6 pt-6">
+      <CardContent className="min-w-0 space-y-6 pb-6 pt-6">
         <div
           aria-label="Spending categories"
           className="flex flex-wrap gap-x-4 gap-y-2"
@@ -142,14 +142,14 @@ export function MonthlySpendingCard() {
           {legendEntries.map(({ key, label, color }) => (
             <div
               key={key}
-              className="flex items-center gap-1.5 text-xs text-muted-foreground"
+              className="flex min-w-0 max-w-full items-start gap-1.5 text-xs text-muted-foreground"
             >
               <span
                 aria-hidden="true"
-                className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                className="mt-0.5 inline-block h-2.5 w-2.5 shrink-0 rounded-full"
                 style={{ backgroundColor: color }}
               />
-              <span>{label}</span>
+              <span className="min-w-0 wrap-anywhere">{label}</span>
             </div>
           ))}
         </div>
@@ -247,18 +247,18 @@ export function MonthlySpendingCard() {
                     return (
                       <div
                         key={cat.category}
-                        className="flex min-w-0 items-center justify-between gap-2 text-xs"
+                        className="flex min-w-0 items-start justify-between gap-2 text-xs"
                         data-testid={`spending-row-${item.month}-${cat.category}`}
                       >
-                        <div className="flex min-w-0 items-center gap-2">
+                        <div className="flex min-w-0 items-start gap-2">
                           <span
                             aria-hidden="true"
-                            className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                            className="mt-0.5 inline-block h-2.5 w-2.5 shrink-0 rounded-full"
                             data-color={color}
                             data-testid={`spending-dot-${item.month}-${cat.category}`}
                             style={{ backgroundColor: color }}
                           />
-                          <span className="truncate text-muted-foreground">
+                          <span className="min-w-0 wrap-anywhere text-muted-foreground">
                             {cat.category}
                           </span>
                         </div>
