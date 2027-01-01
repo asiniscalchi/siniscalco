@@ -17,6 +17,7 @@ use super::asset_type::AssetType;
 use super::asset_unit_price::AssetUnitPrice;
 use super::currency::Currency;
 use super::fx_rate::FxRate;
+use super::spending_month::SpendingMonth;
 use super::storage_error::StorageError;
 use super::trade_date::TradeDate;
 use super::transfer_id::TransferId;
@@ -314,4 +315,34 @@ pub struct PortfolioSnapshotRecord {
     pub total_value: Amount,
     pub currency: Currency,
     pub recorded_at: String,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct MonthlySpendingCategoryInput {
+    pub category: String,
+    pub amount: Amount,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct SetMonthlySpendingInput {
+    pub month: SpendingMonth,
+    pub currency: Currency,
+    pub is_complete: bool,
+    pub categories: Vec<MonthlySpendingCategoryInput>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct MonthlySpendingCategoryRecord {
+    pub category: String,
+    pub amount: Amount,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct MonthlySpendingMonthRecord {
+    pub month: SpendingMonth,
+    pub currency: Currency,
+    pub is_complete: bool,
+    pub total: Amount,
+    pub updated_at: String,
+    pub categories: Vec<MonthlySpendingCategoryRecord>,
 }

@@ -243,4 +243,50 @@ mod tests {
                 .collect::<Vec<_>>()
         );
     }
+
+    #[tokio::test]
+    async fn upgrades_existing_database_to_monthly_spending_migration() {
+        let pool = uninitialized_test_pool().await;
+
+        let prior_migrations: Vec<_> = MIGRATOR
+            .iter()
+            .filter(|migration| migration.version < 10)
+            .cloned()
+            .collect();
+        let prior_migrator = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Owned(prior_migrations),
+            ignore_missing: false,
+            locking: true,
+            no_tx: false,
+        };
+        prior_migrator
+            .run(&pool)
+            .await
+            .expect("prior migrations should apply");
+
+        sqlx::query(
+            "INSERT INTO accounts (name, account_type, base_currency) VALUES ('Legacy Bank', 'bank', 'EUR')",
+        )
+        .execute(&pool)
+        .await
+        .expect("pre-upgrade account insert should succeed");
+
+        init_db(&pool)
+            .await
+            .expect("upgrade migration should succeed");
+
+        let account_name: String = sqlx::query_scalar("SELECT name FROM accounts")
+            .fetch_one(&pool)
+            .await
+            .expect("existing account should remain after upgrade");
+        assert_eq!(account_name, "Legacy Bank");
+
+        let spending_tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('monthly_spending', 'monthly_spending_categories')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("spending table lookup should succeed");
+        assert_eq!(spending_tables, 2);
+    }
 }
