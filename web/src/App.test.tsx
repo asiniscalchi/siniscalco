@@ -107,6 +107,22 @@ function mockGqlAndHealth(
     if (query.includes("assets {")) return gqlResponse({ assets: [] });
     if (query.includes("todos {")) return gqlResponse({ todos: [] });
     if (query.includes("transactions {")) return gqlResponse({ transactions: [] });
+    if (query.includes("cashRunway")) {
+      return gqlResponse({
+        cashRunway: {
+          status: "NO_SPENDING_DATA",
+          displayCurrency: "EUR",
+          cashAmount: null,
+          monthsUsed: [],
+          isStale: false,
+          allSpending: null,
+          withoutExceptional: null,
+        },
+      });
+    }
+    if (query.includes("monthlySpending")) {
+      return gqlResponse({ monthlySpending: [] });
+    }
 
     throw new Error(`Unhandled GQL query: ${query}`);
   });
@@ -469,5 +485,102 @@ describe("App shell", () => {
     expect(await screen.findAllByText("€••••")).toHaveLength(3);
     expect(screen.getByRole("button", { name: "Show financial values" })).toBeTruthy();
     expect(screen.queryByText("€153.70")).toBeNull();
+  });
+
+  it("renders a wrapping primary navigation with Spending and no sideways scrolling", () => {
+    vi.mocked(fetch).mockImplementation(() => new Promise(() => {}));
+
+    renderApp(["/accounts"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    expect(nav.className).not.toContain("overflow-x-auto");
+    expect(nav.className).not.toContain("scrollbar-hide");
+
+    const navList = nav.firstElementChild;
+    expect(navList?.className).toContain("flex-wrap");
+
+    for (const label of [
+      "Portfolio",
+      "Spending",
+      "Activity",
+      "Assets",
+      "Accounts",
+    ]) {
+      const link = within(nav).getByRole("link", { name: label });
+      expect(link.className).not.toContain("truncate");
+      expect(link.className).not.toContain("hidden");
+    }
+  });
+
+  it("navigates to Spending from the main navigation and supports opening /spending directly", async () => {
+    const sampleSpendingOverrides = (query: string) => {
+      if (query.includes("cashRunway")) {
+        return gqlResponse({
+          cashRunway: {
+            status: "OK",
+            displayCurrency: "EUR",
+            cashAmount: "36000.000000",
+            monthsUsed: ["2026-02", "2026-03"],
+            isStale: false,
+            allSpending: {
+              averageMonthlySpending: "3000.000000",
+              runwayMonths: 12,
+              runwayYears: 1,
+              runwayRemainingMonths: 0,
+              exactMonths: "12.000000",
+            },
+            withoutExceptional: null,
+          },
+        });
+      }
+      if (query.includes("monthlySpending")) {
+        return gqlResponse({
+          monthlySpending: [
+            {
+              month: "2026-03",
+              currency: "EUR",
+              isComplete: true,
+              total: "1800.000000",
+              categories: [{ category: "Housing", amount: "1800.000000" }],
+            },
+          ],
+        });
+      }
+      return null;
+    };
+
+    mockGqlAndHealth(200, sampleSpendingOverrides);
+
+    const view = renderApp(["/portfolio"]);
+
+    fireEvent.click(screen.getByRole("link", { name: "Spending" }));
+
+    const runwayCard = await screen.findByTestId("cash-runway-card");
+    const spendingCard = await screen.findByTestId("monthly-spending-card");
+    expect(runwayCard.textContent).toContain("1 year");
+    expect(spendingCard.textContent).toContain("€1,800.00");
+    expect(
+      screen.getByRole("link", { name: "Spending" }).getAttribute("aria-current"),
+    ).toBe("page");
+
+    // Direct entry / reload on /spending works and supports Hide financial values
+    view.unmount();
+    renderApp(["/spending"]);
+
+    expect(await screen.findByTestId("cash-runway-card")).toBeTruthy();
+    expect(await screen.findByTestId("monthly-spending-card")).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "Spending" }).getAttribute("aria-current"),
+    ).toBe("page");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Hide financial values" }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("€36,000.00")).toBeNull();
+      expect(screen.queryByText("€1,800.00")).toBeNull();
+    });
+    expect(screen.getAllByText("€••••").length).toBeGreaterThanOrEqual(4);
   });
 });

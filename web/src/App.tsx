@@ -9,6 +9,7 @@ import {
   AssetsPage,
   PortfolioPage,
   SettingsPage,
+  SpendingPage,
   TodosPage,
 } from "./pages";
 
@@ -18,6 +19,7 @@ function App() {
       <Route path="/" element={<Navigate to="/portfolio" replace />} />
       <Route element={<AppShell />}>
         <Route path="/portfolio" element={<PortfolioPage />} />
+        <Route path="/spending" element={<SpendingPage />} />
         <Route path="/todos" element={<TodosPage />} />
         <Route path="/accounts" element={<AccountsListPage />} />
         <Route path="/accounts/new" element={<AccountNewPage />} />
