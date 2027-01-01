@@ -321,6 +321,7 @@ pub struct PortfolioSnapshotRecord {
 pub struct MonthlySpendingCategoryInput {
     pub category: String,
     pub amount: Amount,
+    pub is_exceptional: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -335,6 +336,7 @@ pub struct SetMonthlySpendingInput {
 pub struct MonthlySpendingCategoryRecord {
     pub category: String,
     pub amount: Amount,
+    pub is_exceptional: bool,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]

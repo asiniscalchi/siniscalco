@@ -689,6 +689,7 @@ impl PortfolioServer {
             categories.push(MonthlySpendingCategoryInput {
                 category: item.category,
                 amount,
+                is_exceptional: false,
             });
         }
 
