@@ -245,6 +245,9 @@ describe("SpendingPage", () => {
       "€1,450.00",
     );
     expect(
+      screen.getByTestId("spending-trend-selected-summary").textContent,
+    ).toContain("Mar 2026");
+    expect(
       screen.getByTestId("spending-delta-Groceries").textContent,
     ).toContain("+€150.00 vs avg");
 
@@ -262,6 +265,41 @@ describe("SpendingPage", () => {
     ).toBe("false");
     expect(screen.getByTestId("spending-donut-center").textContent).toContain(
       "€1,300.00",
+    );
+  });
+
+  it("omits the average period and opens on the newest month when not all cash runway months are loaded", async () => {
+    vi.mocked(fetch).mockImplementation((_input, init) => {
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as { query: string })
+        : null;
+      const query = body?.query ?? "";
+
+      if (query.includes("cashRunway")) {
+        return gqlResponse({ cashRunway: sampleRunway });
+      }
+      if (query.includes("monthlySpending")) {
+        return gqlResponse({ monthlySpending: sampleMonthlySpending });
+      }
+
+      throw new Error(`Unhandled GQL query: ${query}`);
+    });
+
+    renderSpendingPage();
+
+    await screen.findByTestId("spending-breakdown-card");
+
+    expect(screen.queryByTestId("spending-period-option-average")).toBeNull();
+    expect(
+      screen
+        .getByTestId("spending-period-option-2026-03")
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      screen.getByTestId("spending-breakdown-period-title").textContent,
+    ).toBe("Mar 2026");
+    expect(screen.getByTestId("spending-donut-center").textContent).toContain(
+      "€1,450.00",
     );
   });
 
@@ -357,7 +395,11 @@ describe("SpendingPage", () => {
     expect(runwayError.textContent).toContain("Could not load cash runway");
     expect(spendingCard.textContent).toContain("€1,450.00");
     // No average reference line when cash runway failed
-    expect(screen.queryByTestId("spending-trend-average-label")).toBeNull();
+    expect(
+      screen
+        .getByTestId("spending-trend-chart-bars")
+        .querySelector("line.recharts-reference-line-line"),
+    ).toBeNull();
     expect(screen.getByTestId("spending-breakdown-card")).toBeTruthy();
     expect(
       runwayError.compareDocumentPosition(spendingCard) &
@@ -546,17 +588,27 @@ describe("SpendingPage", () => {
       throw new Error(`Unhandled GQL query: ${query}`);
     });
 
-    renderSpendingPage();
+    const { container } = renderSpendingPage();
 
     expect(await screen.findByTestId("cash-runway-card")).toBeTruthy();
     expect(await screen.findByTestId("monthly-spending-card")).toBeTruthy();
 
     expect(screen.getByText("1 year 8 months")).toBeTruthy();
-    expect(screen.queryByText("€48,000.00")).toBeNull();
-    expect(screen.queryByText("€2,400.00")).toBeNull();
-    expect(screen.queryByText("€2,000.00")).toBeNull();
-    expect(screen.queryByText("€1,450.00")).toBeNull();
-    expect(screen.queryByText("€1,000.00")).toBeNull();
+    const html = container.innerHTML;
+    for (const forbidden of [
+      "48,000",
+      "48000",
+      "2,400",
+      "2400",
+      "2,000",
+      "1,450",
+      "1450",
+      "1,300",
+      "1300",
+      "450",
+    ]) {
+      expect(html).not.toContain(forbidden);
+    }
     expect(screen.getAllByText("€••••").length).toBeGreaterThanOrEqual(6);
     expect(
       screen.getByTestId("spending-trend-chart-bars").getAttribute("data-hidden"),
@@ -642,7 +694,9 @@ describe("SpendingPage", () => {
     expect(await screen.findByTestId("cash-runway-card")).toBeTruthy();
     expect(await screen.findByTestId("spending-trend-card")).toBeTruthy();
     expect(screen.getAllByText("€1,450.00").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("€375.00")).toBeTruthy();
+    expect(
+      screen.getByTestId("spending-category-row-Groceries").textContent,
+    ).toContain("€450.00");
 
     spendingShouldFail = true;
     const spendingQuery = getActiveQuery(client, "MonthlySpending");
@@ -661,7 +715,9 @@ describe("SpendingPage", () => {
 
     expect(screen.getByTestId("monthly-spending-card")).toBeTruthy();
     expect(screen.getAllByText("€1,450.00").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("€375.00")).toBeTruthy();
+    expect(
+      screen.getByTestId("spending-category-row-Groceries").textContent,
+    ).toContain("€450.00");
     expect(screen.getByTestId("cash-runway-card")).toBeTruthy();
     expect(screen.queryByTestId("monthly-spending-error-state")).toBeNull();
     expect(screen.queryByTestId("spending-error-state")).toBeNull();
