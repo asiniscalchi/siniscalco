@@ -63,9 +63,22 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const [isCompact, setIsCompact] = useState<boolean | null>(null);
-  const [openOnPathname, setOpenOnPathname] = useState<string | null>(null);
+  const [isMenuOpenState, setIsMenuOpenState] = useState(false);
+  const [lastLocation, setLastLocation] = useState(location);
 
-  const isMenuOpen = isCompact === true && openOnPathname === location.pathname;
+  if (
+    lastLocation.key !== location.key ||
+    lastLocation.pathname !== location.pathname ||
+    lastLocation.search !== location.search ||
+    lastLocation.hash !== location.hash
+  ) {
+    setLastLocation(location);
+    if (isMenuOpenState) {
+      setIsMenuOpenState(false);
+    }
+  }
+
+  const isMenuOpen = isCompact === true && isMenuOpenState;
 
   const activeItem =
     items.find(
@@ -85,14 +98,14 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
       const nextCompact = shouldUseCompactNav(navElement, measureElement);
       setIsCompact(nextCompact);
       if (!nextCompact) {
-        setOpenOnPathname(null);
+        setIsMenuOpenState(false);
       }
     };
 
     const initialCompact = shouldUseCompactNav(navElement, measureElement);
     setIsCompact(initialCompact);
     if (!initialCompact) {
-      setOpenOnPathname(null);
+      setIsMenuOpenState(false);
     }
 
     const resizeObserver =
@@ -120,7 +133,7 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       event.preventDefault();
-      setOpenOnPathname(null);
+      setIsMenuOpenState(false);
       menuButtonRef.current?.focus();
     }
 
@@ -130,7 +143,7 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
         target instanceof Node &&
         !isTargetInsideElements(target, menuButtonRef.current, menuRef.current)
       ) {
-        setOpenOnPathname(null);
+        setIsMenuOpenState(false);
       }
     }
 
@@ -146,13 +159,11 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
   }, [isMenuOpen]);
 
   function handleToggleMenu() {
-    setOpenOnPathname((current) =>
-      current === location.pathname ? null : location.pathname,
-    );
+    setIsMenuOpenState((open) => !open);
   }
 
   function handleCloseMenu() {
-    setOpenOnPathname(null);
+    setIsMenuOpenState(false);
   }
 
   function handleNavBlur(event: FocusEvent<HTMLElement>) {
@@ -162,7 +173,7 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
       nextFocus instanceof Node &&
       !isTargetInsideElements(nextFocus, menuButtonRef.current, menuRef.current)
     ) {
-      setOpenOnPathname(null);
+      setIsMenuOpenState(false);
     }
   }
 
