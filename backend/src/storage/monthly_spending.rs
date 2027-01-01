@@ -1,0 +1,586 @@
+use std::collections::{HashMap, HashSet};
+
+use sqlx::{Row, SqlitePool};
+
+use super::amount::Amount;
+use super::currency::Currency;
+use super::records::{
+    MonthlySpendingCategoryRecord, MonthlySpendingMonthRecord, SetMonthlySpendingInput,
+    current_utc_timestamp,
+};
+use super::spending_month::SpendingMonth;
+use super::storage_error::StorageError;
+use super::write::{History, Write};
+
+pub async fn set_monthly_spending(
+    pool: &SqlitePool,
+    input: SetMonthlySpendingInput,
+) -> Result<MonthlySpendingMonthRecord, StorageError> {
+    if input.categories.is_empty() {
+        return Err(StorageError::Validation("categories must not be empty"));
+    }
+
+    let mut seen = HashSet::with_capacity(input.categories.len());
+    let mut normalized = Vec::with_capacity(input.categories.len());
+    let mut total_scaled: i64 = 0;
+
+    for item in input.categories {
+        let name = item.category.trim();
+        if name.is_empty() {
+            return Err(StorageError::Validation("category must not be empty"));
+        }
+
+        if !seen.insert(name.to_lowercase()) {
+            return Err(StorageError::Validation(
+                "categories must not contain duplicates",
+            ));
+        }
+
+        total_scaled = total_scaled
+            .checked_add(item.amount.as_scaled_i64())
+            .ok_or(StorageError::Validation(
+                "monthly spending total exceeds supported range",
+            ))?;
+
+        normalized.push(MonthlySpendingCategoryRecord {
+            category: name.to_string(),
+            amount: item.amount,
+        });
+    }
+
+    let updated_at = current_utc_timestamp()?;
+    let mut tx = Write::begin(pool).await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO monthly_spending (month, currency_code, is_complete, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(month) DO UPDATE SET
+            currency_code = excluded.currency_code,
+            is_complete = excluded.is_complete,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(input.month.as_str())
+    .bind(input.currency.as_str())
+    .bind(i64::from(input.is_complete))
+    .bind(&updated_at)
+    .execute(tx.connection())
+    .await?;
+
+    sqlx::query("DELETE FROM monthly_spending_categories WHERE month = ?")
+        .bind(input.month.as_str())
+        .execute(tx.connection())
+        .await?;
+
+    for item in &normalized {
+        sqlx::query(
+            r#"
+            INSERT INTO monthly_spending_categories (month, category, amount)
+            VALUES (?, ?, ?)
+            "#,
+        )
+        .bind(input.month.as_str())
+        .bind(&item.category)
+        .bind(item.amount.as_scaled_i64())
+        .execute(tx.connection())
+        .await?;
+    }
+
+    tx.commit(History::Unchanged).await?;
+
+    normalized.sort_by(|a, b| {
+        b.amount
+            .as_scaled_i64()
+            .cmp(&a.amount.as_scaled_i64())
+            .then_with(|| a.category.cmp(&b.category))
+    });
+
+    Ok(MonthlySpendingMonthRecord {
+        month: input.month,
+        currency: input.currency,
+        is_complete: input.is_complete,
+        total: Amount::from_scaled_i64(total_scaled),
+        updated_at,
+        categories: normalized,
+    })
+}
+
+pub async fn list_monthly_spending(
+    pool: &SqlitePool,
+    limit: Option<usize>,
+) -> Result<Vec<MonthlySpendingMonthRecord>, StorageError> {
+    if let Some(0) = limit {
+        return Ok(Vec::new());
+    }
+
+    let month_rows = match limit {
+        Some(n) => {
+            let limit_i64 = i64::try_from(n).unwrap_or(i64::MAX);
+            sqlx::query(
+                r#"
+                SELECT month, currency_code, is_complete, updated_at
+                FROM monthly_spending
+                ORDER BY month DESC
+                LIMIT ?
+                "#,
+            )
+            .bind(limit_i64)
+            .fetch_all(pool)
+            .await?
+        }
+        None => {
+            sqlx::query(
+                r#"
+                SELECT month, currency_code, is_complete, updated_at
+                FROM monthly_spending
+                ORDER BY month DESC
+                "#,
+            )
+            .fetch_all(pool)
+            .await?
+        }
+    };
+
+    if month_rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let category_rows = match limit {
+        Some(n) => {
+            let limit_i64 = i64::try_from(n).unwrap_or(i64::MAX);
+            sqlx::query(
+                r#"
+                SELECT month, category, amount
+                FROM monthly_spending_categories
+                WHERE month IN (
+                    SELECT month
+                    FROM monthly_spending
+                    ORDER BY month DESC
+                    LIMIT ?
+                )
+                ORDER BY month DESC, amount DESC, category ASC
+                "#,
+            )
+            .bind(limit_i64)
+            .fetch_all(pool)
+            .await?
+        }
+        None => {
+            sqlx::query(
+                r#"
+                SELECT month, category, amount
+                FROM monthly_spending_categories
+                ORDER BY month DESC, amount DESC, category ASC
+                "#,
+            )
+            .fetch_all(pool)
+            .await?
+        }
+    };
+
+    let mut categories_by_month: HashMap<String, Vec<MonthlySpendingCategoryRecord>> =
+        HashMap::with_capacity(month_rows.len());
+
+    for row in category_rows {
+        let month: String = row.get("month");
+        let category: String = row.get("category");
+        let amount = Amount::from_scaled_i64(row.get("amount"));
+        categories_by_month
+            .entry(month)
+            .or_default()
+            .push(MonthlySpendingCategoryRecord { category, amount });
+    }
+
+    let mut result = Vec::with_capacity(month_rows.len());
+    for row in month_rows {
+        let month_str: String = row.get("month");
+        let month = SpendingMonth::try_from(month_str.as_str())?;
+        let currency_str: String = row.get("currency_code");
+        let currency = Currency::try_from(currency_str.as_str())?;
+        let is_complete = row.get::<i64, _>("is_complete") == 1;
+        let updated_at: String = row.get("updated_at");
+        let categories = categories_by_month.remove(&month_str).unwrap_or_default();
+
+        let mut total_scaled: i64 = 0;
+        for category in &categories {
+            total_scaled = total_scaled
+                .checked_add(category.amount.as_scaled_i64())
+                .ok_or(StorageError::Internal(
+                    "stored monthly spending total exceeds supported range",
+                ))?;
+        }
+
+        result.push(MonthlySpendingMonthRecord {
+            month,
+            currency,
+            is_complete,
+            total: Amount::from_scaled_i64(total_scaled),
+            updated_at,
+            categories,
+        });
+    }
+
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    use super::{list_monthly_spending, set_monthly_spending};
+    use crate::db::init_db;
+    use crate::storage::{
+        AccountName, AccountType, Amount, CreateAccountInput, CreateCashMovementInput, Currency,
+        MonthlySpendingCategoryInput, MonthlySpendingCategoryRecord, SetMonthlySpendingInput,
+        SpendingMonth, TradeDate, create_account, create_cash_movement, get_portfolio_summary,
+        insert_portfolio_snapshot_if_missing, list_account_balances, list_accounts,
+        list_all_cash_movements, list_portfolio_snapshots, list_transactions,
+    };
+
+    async fn test_pool() -> sqlx::SqlitePool {
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        init_db(&pool).await.unwrap();
+        pool
+    }
+
+    fn month(value: &str) -> SpendingMonth {
+        SpendingMonth::try_from(value).unwrap()
+    }
+
+    fn amt(value: &str) -> Amount {
+        Amount::try_from(value).unwrap()
+    }
+
+    fn cat(category: &str, amount: &str) -> MonthlySpendingCategoryInput {
+        MonthlySpendingCategoryInput {
+            category: category.to_string(),
+            amount: amt(amount),
+        }
+    }
+
+    #[tokio::test]
+    async fn lists_empty_when_no_spending_stored() {
+        let pool = test_pool().await;
+        let months = list_monthly_spending(&pool, None).await.unwrap();
+        assert!(months.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sets_and_reads_back_months_ordered_newest_first() {
+        let pool = test_pool().await;
+
+        let jan = set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-01"),
+                currency: Currency::Eur,
+                is_complete: true,
+                categories: vec![cat("Groceries", "320.45"), cat("Housing", "950.00")],
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(jan.month, month("2026-01"));
+        assert_eq!(jan.currency, Currency::Eur);
+        assert!(jan.is_complete);
+        assert_eq!(jan.total, amt("1270.45"));
+        assert_eq!(
+            jan.categories,
+            vec![
+                MonthlySpendingCategoryRecord {
+                    category: "Housing".to_string(),
+                    amount: amt("950.00"),
+                },
+                MonthlySpendingCategoryRecord {
+                    category: "Groceries".to_string(),
+                    amount: amt("320.45"),
+                },
+            ]
+        );
+
+        set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-03"),
+                currency: Currency::Chf,
+                is_complete: false,
+                categories: vec![cat("Dining", "180.123456"), cat("Refunds", "-45.123456")],
+            },
+        )
+        .await
+        .unwrap();
+
+        let listed = list_monthly_spending(&pool, None).await.unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].month, month("2026-03"));
+        assert_eq!(listed[0].currency, Currency::Chf);
+        assert!(!listed[0].is_complete);
+        assert_eq!(listed[0].total, amt("135"));
+        assert_eq!(listed[0].categories[0].amount, amt("180.123456"));
+        assert_eq!(listed[0].categories[1].amount, amt("-45.123456"));
+
+        assert_eq!(listed[1].month, month("2026-01"));
+        assert_eq!(listed[1].total, amt("1270.45"));
+
+        let limited = list_monthly_spending(&pool, Some(1)).await.unwrap();
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0].month, month("2026-03"));
+    }
+
+    #[tokio::test]
+    async fn replacing_month_removes_omitted_categories_and_preserves_other_months() {
+        let pool = test_pool().await;
+
+        set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-01"),
+                currency: Currency::Eur,
+                is_complete: true,
+                categories: vec![cat("Housing", "900")],
+            },
+        )
+        .await
+        .unwrap();
+
+        set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-02"),
+                currency: Currency::Eur,
+                is_complete: false,
+                categories: vec![
+                    cat("Housing", "900"),
+                    cat("Groceries", "300"),
+                    cat("Travel", "200"),
+                ],
+            },
+        )
+        .await
+        .unwrap();
+
+        let replaced = set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-02"),
+                currency: Currency::Usd,
+                is_complete: true,
+                categories: vec![cat("Housing", "920"), cat("Health", "80")],
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(replaced.currency, Currency::Usd);
+        assert!(replaced.is_complete);
+        assert_eq!(replaced.total, amt("1000"));
+        assert_eq!(
+            replaced.categories,
+            vec![
+                MonthlySpendingCategoryRecord {
+                    category: "Housing".to_string(),
+                    amount: amt("920"),
+                },
+                MonthlySpendingCategoryRecord {
+                    category: "Health".to_string(),
+                    amount: amt("80"),
+                },
+            ]
+        );
+
+        let all = list_monthly_spending(&pool, None).await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].month, month("2026-02"));
+        assert_eq!(all[0].categories.len(), 2);
+        assert_eq!(all[1].month, month("2026-01"));
+        assert_eq!(all[1].currency, Currency::Eur);
+        assert_eq!(all[1].total, amt("900"));
+    }
+
+    #[tokio::test]
+    async fn rejects_empty_blank_and_duplicate_categories_without_modifying_existing_month() {
+        let pool = test_pool().await;
+
+        set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-02"),
+                currency: Currency::Eur,
+                is_complete: true,
+                categories: vec![cat("Housing", "1000")],
+            },
+        )
+        .await
+        .unwrap();
+
+        // Empty list
+        let err = set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-02"),
+                currency: Currency::Eur,
+                is_complete: false,
+                categories: vec![],
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), "categories must not be empty");
+
+        // Blank category
+        let err = set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-02"),
+                currency: Currency::Eur,
+                is_complete: false,
+                categories: vec![cat("Housing", "500"), cat("   ", "10")],
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), "category must not be empty");
+
+        // Exact and case-insensitive duplicates (after trimming)
+        for duplicate in [
+            vec![cat("Food", "10"), cat("Food", "20")],
+            vec![cat(" Food ", "10"), cat("Food", "20")],
+            vec![cat("Food", "10"), cat("food", "20")],
+        ] {
+            let err = set_monthly_spending(
+                &pool,
+                SetMonthlySpendingInput {
+                    month: month("2026-02"),
+                    currency: Currency::Eur,
+                    is_complete: false,
+                    categories: duplicate,
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.to_string(), "categories must not contain duplicates");
+        }
+
+        // Existing month must be completely untouched
+        let stored = list_monthly_spending(&pool, None).await.unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].month, month("2026-02"));
+        assert!(stored[0].is_complete);
+        assert_eq!(stored[0].total, amt("1000"));
+        assert_eq!(stored[0].categories.len(), 1);
+        assert_eq!(stored[0].categories[0].category, "Housing");
+    }
+
+    #[tokio::test]
+    async fn accepts_net_negative_month_and_preserves_exact_decimals() {
+        let pool = test_pool().await;
+
+        let saved = set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-04"),
+                currency: Currency::Eur,
+                is_complete: true,
+                categories: vec![cat("Travel", "-450.75"), cat("Groceries", "120.25")],
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(saved.total, amt("-330.50"));
+
+        let listed = list_monthly_spending(&pool, None).await.unwrap();
+        assert_eq!(listed[0].total, amt("-330.50"));
+        assert_eq!(listed[0].categories[0].category, "Groceries");
+        assert_eq!(listed[0].categories[1].category, "Travel");
+        assert_eq!(listed[0].categories[1].amount, amt("-450.75"));
+    }
+
+    #[tokio::test]
+    async fn setting_spending_does_not_change_accounts_cash_transactions_portfolio_or_snapshots() {
+        let pool = test_pool().await;
+
+        let account_id = create_account(
+            &pool,
+            CreateAccountInput {
+                name: AccountName::try_from("Main Bank").unwrap(),
+                account_type: AccountType::Bank,
+                base_currency: Currency::Eur,
+            },
+        )
+        .await
+        .unwrap();
+
+        create_cash_movement(
+            &pool,
+            CreateCashMovementInput {
+                account_id,
+                currency: Currency::Eur,
+                amount: amt("5000.00"),
+                date: TradeDate::try_from("2026-01-01").unwrap(),
+                notes: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        insert_portfolio_snapshot_if_missing(
+            &pool,
+            amt("5000.00"),
+            Currency::Eur,
+            "2026-01-01T00:00:00Z",
+        )
+        .await
+        .unwrap();
+
+        let accounts_before = list_accounts(&pool).await.unwrap();
+        let balances_before = list_account_balances(&pool, account_id).await.unwrap();
+        let cash_before = list_all_cash_movements(&pool).await.unwrap();
+        let tx_before = list_transactions(&pool).await.unwrap();
+        let summary_before = get_portfolio_summary(&pool, Currency::Eur).await.unwrap();
+        let snapshots_before = list_portfolio_snapshots(&pool, Currency::Eur)
+            .await
+            .unwrap();
+
+        set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-01"),
+                currency: Currency::Eur,
+                is_complete: true,
+                categories: vec![cat("Housing", "1200.00"), cat("Food", "450.00")],
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(list_accounts(&pool).await.unwrap(), accounts_before);
+        assert_eq!(
+            list_account_balances(&pool, account_id).await.unwrap(),
+            balances_before
+        );
+        assert_eq!(list_all_cash_movements(&pool).await.unwrap(), cash_before);
+        assert_eq!(list_transactions(&pool).await.unwrap(), tx_before);
+        assert_eq!(
+            get_portfolio_summary(&pool, Currency::Eur).await.unwrap(),
+            summary_before
+        );
+        assert_eq!(
+            list_portfolio_snapshots(&pool, Currency::Eur)
+                .await
+                .unwrap(),
+            snapshots_before
+        );
+    }
+}
