@@ -219,4 +219,74 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn dropping_write_after_changing_a_row_rolls_back_and_releases_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("test.sqlite");
+        let pool = crate::db::connect_db_file(&db_path).await.unwrap();
+        let other_pool = crate::db::connect_db_file(&db_path).await.unwrap();
+
+        let mut warmed = Vec::with_capacity(POOL_CONNECTIONS);
+        for _ in 0..POOL_CONNECTIONS {
+            warmed.push(pool.acquire().await.unwrap());
+        }
+        assert_eq!(pool.size(), POOL_CONNECTIONS as u32);
+        drop(warmed);
+
+        let mut seed_tx = Write::begin(&pool).await.unwrap();
+        let account_id = sqlx::query(
+            "INSERT INTO accounts (name, account_type, base_currency) VALUES (?, ?, ?)",
+        )
+        .bind("Original")
+        .bind("broker")
+        .bind("EUR")
+        .execute(seed_tx.connection())
+        .await
+        .unwrap()
+        .last_insert_rowid();
+        seed_tx.commit(History::Unchanged).await.unwrap();
+
+        let mut dropped_tx = Write::begin(&pool).await.unwrap();
+        let changed = sqlx::query("UPDATE accounts SET name = ? WHERE id = ?")
+            .bind("Uncommitted")
+            .bind(account_id)
+            .execute(dropped_tx.connection())
+            .await
+            .unwrap()
+            .rows_affected();
+        assert_eq!(changed, 1);
+        drop(dropped_tx);
+
+        // Another connection on the file database must see the rolled-back row
+        // and acquire the write lock immediately without waiting for busy_timeout.
+        let mut other_tx = tokio::time::timeout(Duration::from_secs(1), Write::begin(&other_pool))
+            .await
+            .expect("other connection should not wait for busy timeout after Write drop")
+            .expect("other connection Write::begin should succeed after Write drop");
+        let name_after_rollback: String =
+            sqlx::query_scalar("SELECT name FROM accounts WHERE id = ?")
+                .bind(account_id)
+                .fetch_one(other_tx.connection())
+                .await
+                .unwrap();
+        assert_eq!(name_after_rollback, "Original");
+
+        sqlx::query("UPDATE accounts SET name = ? WHERE id = ?")
+            .bind("UpdatedByOther")
+            .bind(account_id)
+            .execute(other_tx.connection())
+            .await
+            .unwrap();
+        other_tx.commit(History::Unchanged).await.unwrap();
+
+        let final_name: String = sqlx::query_scalar("SELECT name FROM accounts WHERE id = ?")
+            .bind(account_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(final_name, "UpdatedByOther");
+
+        assert_all_connections_can_write(&pool, &other_pool, "after dropping modified Write").await;
+    }
 }
