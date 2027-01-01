@@ -46,12 +46,21 @@ function shouldUseCompactNav(
   return Math.ceil(requiredWidth) > Math.floor(availableWidth);
 }
 
+function isTargetInsideElements(
+  target: EventTarget | null,
+  ...elements: Array<HTMLElement | null>
+): boolean {
+  if (!(target instanceof Node)) return false;
+  return elements.some((element) => element?.contains(target) ?? false);
+}
+
 export function PrimaryNav({ items, className }: PrimaryNavProps) {
   const location = useLocation();
   const menuId = useId();
   const navRef = useRef<HTMLElement | null>(null);
   const measureRef = useRef<HTMLDivElement | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
 
   const [isCompact, setIsCompact] = useState<boolean | null>(null);
   const [openOnPathname, setOpenOnPathname] = useState<string | null>(null);
@@ -117,7 +126,10 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
 
     function handleOutsidePointer(event: Event) {
       const target = event.target;
-      if (target instanceof Node && !navRef.current?.contains(target)) {
+      if (
+        target instanceof Node &&
+        !isTargetInsideElements(target, menuButtonRef.current, menuRef.current)
+      ) {
         setOpenOnPathname(null);
       }
     }
@@ -146,7 +158,10 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
   function handleNavBlur(event: FocusEvent<HTMLElement>) {
     if (!isMenuOpen) return;
     const nextFocus = event.relatedTarget;
-    if (nextFocus instanceof Node && !navRef.current?.contains(nextFocus)) {
+    if (
+      nextFocus instanceof Node &&
+      !isTargetInsideElements(nextFocus, menuButtonRef.current, menuRef.current)
+    ) {
       setOpenOnPathname(null);
     }
   }
@@ -240,6 +255,7 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
         <div
           className="absolute left-0 top-full z-50 mt-2 w-56 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-background p-1.5 text-foreground shadow-lg"
           id={menuId}
+          ref={menuRef}
         >
           <ul className="flex flex-col gap-0.5">
             {items.map((item) => (
