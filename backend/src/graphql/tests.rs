@@ -3742,3 +3742,160 @@ async fn graphql_monthly_spending_returns_recent_months_with_exact_decimals_and_
         json!("limit must be positive")
     );
 }
+
+#[tokio::test]
+async fn graphql_monthly_spending_exposes_is_exceptional_flag() {
+    let pool = test_pool().await;
+
+    crate::set_monthly_spending(
+        &pool,
+        crate::SetMonthlySpendingInput {
+            month: crate::SpendingMonth::try_from("2026-03").unwrap(),
+            currency: Currency::Eur,
+            is_complete: true,
+            categories: vec![
+                crate::MonthlySpendingCategoryInput {
+                    category: "Housing".to_string(),
+                    amount: amt("1500.00"),
+                    is_exceptional: false,
+                },
+                crate::MonthlySpendingCategoryInput {
+                    category: "Taxes".to_string(),
+                    amount: amt("1200.00"),
+                    is_exceptional: true,
+                },
+            ],
+        },
+    )
+    .await
+    .unwrap();
+
+    let app = build_router(pool);
+    let res = gql(
+        app,
+        "{ monthlySpending(limit: 1) { month categories { category amount isExceptional } } }",
+    )
+    .await;
+
+    assert!(res["errors"].is_null(), "{res}");
+    assert_eq!(
+        res["data"]["monthlySpending"],
+        json!([
+            {
+                "month": "2026-03",
+                "categories": [
+                    { "category": "Housing", "amount": "1500.000000", "isExceptional": false },
+                    { "category": "Taxes", "amount": "1200.000000", "isExceptional": true }
+                ]
+            }
+        ])
+    );
+}
+
+#[tokio::test]
+async fn graphql_cash_runway_returns_ready_and_unavailable_states_with_exact_decimals() {
+    let pool = test_pool().await;
+
+    let account_id = crate::create_account(
+        &pool,
+        crate::CreateAccountInput {
+            name: crate::AccountName::try_from("Main Bank").unwrap(),
+            account_type: crate::AccountType::Bank,
+            base_currency: Currency::Eur,
+        },
+    )
+    .await
+    .unwrap();
+    crate::create_cash_movement(
+        &pool,
+        crate::CreateCashMovementInput {
+            account_id,
+            currency: Currency::Eur,
+            amount: amt("60000"),
+            date: crate::TradeDate::try_from("2025-01-01").unwrap(),
+            notes: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let query = "{ cashRunway { status displayCurrency cashAmount monthsUsed isStale allSpending { averageMonthlySpending runwayMonths runwayYears runwayRemainingMonths exactMonths } withoutExceptional { averageMonthlySpending runwayMonths runwayYears runwayRemainingMonths exactMonths } } }";
+
+    // No spending stored yet -> NO_SPENDING_DATA
+    let empty_res = gql(build_router(pool.clone()), query).await;
+    assert!(empty_res["errors"].is_null(), "{empty_res}");
+    assert_eq!(
+        empty_res["data"]["cashRunway"],
+        json!({
+            "status": "NO_SPENDING_DATA",
+            "displayCurrency": "EUR",
+            "cashAmount": "60000.000000",
+            "monthsUsed": [],
+            "isStale": false,
+            "allSpending": null,
+            "withoutExceptional": null
+        })
+    );
+
+    // Populate the 3 complete months immediately before the current UTC month.
+    let m3 = crate::SpendingMonth::current_utc().previous().unwrap();
+    let m2 = m3.previous().unwrap();
+    let m1 = m2.previous().unwrap();
+
+    for (m, cats) in [
+        (&m1, vec![("Living", "2000", false)]),
+        (&m2, vec![("Living", "3000", false)]),
+        (
+            &m3,
+            vec![("Living", "2500", false), ("Taxes", "1500", true)],
+        ),
+    ] {
+        crate::set_monthly_spending(
+            &pool,
+            crate::SetMonthlySpendingInput {
+                month: m.clone(),
+                currency: Currency::Eur,
+                is_complete: true,
+                categories: cats
+                    .into_iter()
+                    .map(
+                        |(category, amount, is_exceptional)| crate::MonthlySpendingCategoryInput {
+                            category: category.to_string(),
+                            amount: amt(amount),
+                            is_exceptional,
+                        },
+                    )
+                    .collect(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let ok_res = gql(build_router(pool), query).await;
+    assert!(ok_res["errors"].is_null(), "{ok_res}");
+    assert_eq!(
+        ok_res["data"]["cashRunway"],
+        json!({
+            "status": "OK",
+            "displayCurrency": "EUR",
+            "cashAmount": "60000.000000",
+            "monthsUsed": [m1.as_str(), m2.as_str(), m3.as_str()],
+            "isStale": false,
+            "allSpending": {
+                "averageMonthlySpending": "3000.000000",
+                "runwayMonths": 20,
+                "runwayYears": 1,
+                "runwayRemainingMonths": 8,
+                "exactMonths": "20.000000"
+            },
+            "withoutExceptional": {
+                "averageMonthlySpending": "2500.000000",
+                "runwayMonths": 24,
+                "runwayYears": 2,
+                "runwayRemainingMonths": 0,
+                "exactMonths": "24.000000"
+            }
+        })
+    );
+}
