@@ -12,8 +12,8 @@ use crate::{
     storage::{
         AccountId, AssetId, CashRunwayFigure, StorageError, get_account, get_asset,
         get_cash_runway, get_portfolio_summary, list_account_balances, list_account_positions,
-        list_accounts, list_assets, list_monthly_spending, list_portfolio_allocation,
-        list_portfolio_snapshots, list_transfers_by_account,
+        list_accounts, list_assets, list_monthly_income, list_monthly_spending,
+        list_portfolio_allocation, list_portfolio_snapshots, list_transfers_by_account,
     },
 };
 
@@ -85,6 +85,11 @@ impl PortfolioServer {
                 "Monthly spending totals by macro category",
             ),
             (
+                "portfolio://income",
+                "portfolio_income",
+                "Monthly income totals by source",
+            ),
+            (
                 "portfolio://cash-runway",
                 "portfolio_cash_runway",
                 "Cash runway based on recent monthly spending",
@@ -121,6 +126,7 @@ impl PortfolioServer {
                 read_portfolio_allocation_resource(&self.pool).await?
             }
             ResourceRef::PortfolioSpending => read_portfolio_spending_resource(&self.pool).await?,
+            ResourceRef::PortfolioIncome => read_portfolio_income_resource(&self.pool).await?,
             ResourceRef::PortfolioCashRunway => {
                 read_portfolio_cash_runway_resource(&self.pool).await?
             }
@@ -166,6 +172,7 @@ pub(super) enum ResourceRef {
     PortfolioSnapshots,
     PortfolioAllocation,
     PortfolioSpending,
+    PortfolioIncome,
     PortfolioCashRunway,
 }
 
@@ -189,6 +196,7 @@ pub(super) fn parse_resource_uri(uri: &str) -> Option<ResourceRef> {
         "portfolio://snapshots" => Some(ResourceRef::PortfolioSnapshots),
         "portfolio://allocation" => Some(ResourceRef::PortfolioAllocation),
         "portfolio://spending" => Some(ResourceRef::PortfolioSpending),
+        "portfolio://income" => Some(ResourceRef::PortfolioIncome),
         "portfolio://cash-runway" => Some(ResourceRef::PortfolioCashRunway),
         _ => None,
     }
@@ -434,6 +442,40 @@ async fn read_portfolio_spending_resource(pool: &SqlitePool) -> Result<String, M
                 "total": m.total.to_string(),
                 "updated_at": m.updated_at,
                 "categories": categories,
+            })
+        })
+        .collect();
+    let payload = serde_json::json!({
+        "months": items,
+    });
+    Ok(payload.to_string())
+}
+
+async fn read_portfolio_income_resource(pool: &SqlitePool) -> Result<String, McpError> {
+    let months = list_monthly_income(pool, None)
+        .await
+        .map_err(storage_to_mcp)?;
+    let items: Vec<serde_json::Value> = months
+        .into_iter()
+        .map(|m| {
+            let sources: Vec<serde_json::Value> = m
+                .sources
+                .into_iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "source": s.source,
+                        "amount": s.amount.to_string(),
+                        "is_occasional": s.is_occasional,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "month": m.month.as_str(),
+                "currency": m.currency.as_str(),
+                "is_complete": m.is_complete,
+                "total": m.total.to_string(),
+                "updated_at": m.updated_at,
+                "sources": sources,
             })
         })
         .collect();

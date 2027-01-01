@@ -28,11 +28,12 @@ use crate::{
     format_runway_duration,
     storage::{
         CreateAccountInput, CreateAssetInput, CreateAssetTransactionInput, CreateCashMovementInput,
-        CreateTransferInput, MonthlySpendingCategoryInput, SetMonthlySpendingInput, StorageError,
-        TransferId, create_account, create_asset, create_asset_transaction, create_cash_movement,
-        create_transfer, delete_account, delete_asset, delete_asset_transaction, delete_transfer,
-        get_cash_runway, list_account_summaries, list_assets, list_monthly_spending,
-        list_transactions, set_monthly_spending, update_asset_transaction,
+        CreateTransferInput, MonthlyIncomeSourceInput, MonthlySpendingCategoryInput,
+        SetMonthlyIncomeInput, SetMonthlySpendingInput, StorageError, TransferId, create_account,
+        create_asset, create_asset_transaction, create_cash_movement, create_transfer,
+        delete_account, delete_asset, delete_asset_transaction, delete_transfer, get_cash_runway,
+        list_account_summaries, list_assets, list_monthly_income, list_monthly_spending,
+        list_transactions, set_monthly_income, set_monthly_spending, update_asset_transaction,
     },
 };
 
@@ -184,6 +185,36 @@ pub struct SetMonthlySpendingArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListMonthlySpendingArgs {
+    /// Optional maximum number of recent months to return (max 200; omit for all).
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MonthlyIncomeSourceArg {
+    /// Free-text income source name, e.g. "Unemployment benefit", "Dividends", or "Family".
+    pub source: String,
+    /// Exact decimal amount string, e.g. "1200.50".
+    pub amount: String,
+    /// Optional flag marking this source as occasional (e.g. a one-off gift).
+    /// Omit or set false for regular income.
+    #[serde(default)]
+    pub is_occasional: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetMonthlyIncomeArgs {
+    /// Calendar month in YYYY-MM format, e.g. "2026-03".
+    pub month: String,
+    /// Currency code, e.g. EUR, USD, GBP, or CHF.
+    pub currency: String,
+    /// Whether the data cover the whole month (false marks the month as partial).
+    pub is_complete: bool,
+    /// List of income source totals for the month (may be empty for a month with no income).
+    pub sources: Vec<MonthlyIncomeSourceArg>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListMonthlyIncomeArgs {
     /// Optional maximum number of recent months to return (max 200; omit for all).
     pub limit: Option<u32>,
 }
@@ -780,6 +811,116 @@ impl PortfolioServer {
     }
 
     #[tool(
+        description = "Set or replace the informational monthly income totals by source for one month (YYYY-MM). Replaces the entire month atomically and never changes accounts, cash, transactions, portfolio snapshots, spending, or cash runway. Amounts must be exact decimal strings. Sources may be empty to record a month with no income, and each source may optionally set is_occasional=true (defaults to false/regular)."
+    )]
+    async fn set_monthly_income(
+        &self,
+        Parameters(args): Parameters<SetMonthlyIncomeArgs>,
+    ) -> CallToolResult {
+        let month = match SpendingMonth::try_from(args.month.as_str()) {
+            Ok(m) => m,
+            Err(e) => return tool_error(e),
+        };
+        let currency = match Currency::try_from(args.currency.as_str()) {
+            Ok(c) => c,
+            Err(e) => return tool_error(e),
+        };
+
+        let mut sources = Vec::with_capacity(args.sources.len());
+        for item in args.sources {
+            let amount = match Amount::try_from(item.amount.as_str()) {
+                Ok(a) => a,
+                Err(e) => return tool_error(e),
+            };
+            sources.push(MonthlyIncomeSourceInput {
+                source: item.source,
+                amount,
+                is_occasional: item.is_occasional.unwrap_or(false),
+            });
+        }
+
+        match set_monthly_income(
+            &self.pool,
+            SetMonthlyIncomeInput {
+                month,
+                currency,
+                is_complete: args.is_complete,
+                sources,
+            },
+        )
+        .await
+        {
+            Ok(saved) => {
+                let coverage = if saved.is_complete {
+                    "complete"
+                } else {
+                    "partial"
+                };
+                CallToolResult::success(vec![Content::text(format!(
+                    "Monthly income saved for {}: total={} {} ({coverage}, {} sources).",
+                    saved.month.as_str(),
+                    fmt_amount(&saved.total),
+                    saved.currency.as_str(),
+                    saved.sources.len(),
+                ))])
+            }
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
+        description = "List stored monthly income totals by source, newest month first, including currency, coverage (complete or partial), total, and source amounts with occasional flags. Accepts an optional limit (max 200)."
+    )]
+    async fn list_monthly_income(
+        &self,
+        Parameters(args): Parameters<ListMonthlyIncomeArgs>,
+    ) -> CallToolResult {
+        let limit = args.limit.map(|l| l.min(200) as usize);
+
+        match list_monthly_income(&self.pool, limit).await {
+            Ok(months) => {
+                if months.is_empty() {
+                    return CallToolResult::success(vec![Content::text(
+                        "No monthly income recorded.",
+                    )]);
+                }
+
+                let mut lines = vec![format!("Monthly income ({} months):", months.len())];
+                for month in &months {
+                    let coverage = if month.is_complete {
+                        "complete"
+                    } else {
+                        "partial"
+                    };
+                    lines.push(format!(
+                        "  {} ({}, {coverage}) total={} {}",
+                        month.month.as_str(),
+                        month.currency.as_str(),
+                        fmt_amount(&month.total),
+                        month.currency.as_str(),
+                    ));
+                    for item in &month.sources {
+                        let tag = if item.is_occasional {
+                            " [occasional]"
+                        } else {
+                            ""
+                        };
+                        lines.push(format!(
+                            "    - {}: {} {}{tag}",
+                            item.source,
+                            fmt_amount(&item.amount),
+                            month.currency.as_str(),
+                        ));
+                    }
+                }
+
+                CallToolResult::success(vec![Content::text(lines.join("\n"))])
+            }
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
         description = "Calculate how long total cash across all accounts lasts based on the average of the last 3 complete past months of spending (excluding investments, income, and future taxes), both including all spending and excluding categories marked as exceptional."
     )]
     async fn get_cash_runway(&self) -> CallToolResult {
@@ -944,7 +1085,8 @@ impl ServerHandler for PortfolioServer {
              Read tools (formatted text): list_accounts — all accounts with totals; \
              list_assets — all tracked assets with price and quantity; \
              list_transactions(limit?) — recent buy/sell/dividend records; \
-             list_monthly_spending(limit?) — stored monthly spending totals by macro category. \
+             list_monthly_spending(limit?) — stored monthly spending totals by macro category; \
+             list_monthly_income(limit?) — stored monthly income totals by source. \
              Write tools: create_account — new account; \
              create_asset — new tracked asset; \
              create_transaction — record BUY/SELL/OPENING; \
@@ -954,13 +1096,15 @@ impl ServerHandler for PortfolioServer {
              delete_transfer — reverse a transfer; \
              create_cash_movement — deposit/withdrawal; \
              delete_account, delete_asset — remove records; \
-             set_monthly_spending — replace one month's informational spending totals by category. \
+             set_monthly_spending — replace one month's informational spending totals by category; \
+             set_monthly_income — replace one month's informational income totals by source. \
              Resources (JSON): account://{id} — account cash/positions/transfers; \
              asset://{id} — single asset with price, cost basis, ISIN; \
              portfolio://summary — overall value, 24h gain, holdings; \
              portfolio://snapshots — daily portfolio value time series; \
              portfolio://allocation — breakdown by asset class with weights; \
-             portfolio://spending — stored monthly spending totals by category. \
+             portfolio://spending — stored monthly spending totals by category; \
+             portfolio://income — stored monthly income totals by source. \
              Prompts: portfolio_recap, account_review(account_id), allocation_drift_check.",
         )
     }
