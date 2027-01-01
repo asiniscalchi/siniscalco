@@ -134,6 +134,9 @@ function mockGqlAndHealth(
     if (query.includes("monthlySpending")) {
       return gqlResponse({ monthlySpending: [] });
     }
+    if (query.includes("monthlyIncome")) {
+      return gqlResponse({ monthlyIncome: [] });
+    }
 
     throw new Error(`Unhandled GQL query: ${query}`);
   });
@@ -520,7 +523,7 @@ describe("App shell", () => {
 
     for (const label of [
       "Portfolio",
-      "Spending",
+      "Cash flow",
       "Activity",
       "Assets",
       "Accounts",
@@ -635,7 +638,7 @@ describe("App shell", () => {
       screen.getByRole("button", { name: "Hide financial values" }),
     ).toBeTruthy();
 
-    // Open menu, check current page mark, navigate to Spending
+    // Open menu, check current page mark, navigate to Cash flow
     fireEvent.click(menuButton);
     expect(menuButton.getAttribute("aria-expanded")).toBe("true");
     expect(
@@ -644,11 +647,11 @@ describe("App shell", () => {
         .getAttribute("aria-current"),
     ).toBe("page");
 
-    fireEvent.click(within(nav).getByRole("link", { name: "Spending" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "Cash flow" }));
 
     expect(await screen.findByTestId("spending-empty-state")).toBeTruthy();
     expect(menuButton.getAttribute("aria-expanded")).toBe("false");
-    expect(within(nav).getByText("Spending")).toBeTruthy();
+    expect(within(nav).getByText("Cash flow")).toBeTruthy();
     expect(within(nav).queryAllByRole("link")).toHaveLength(0);
 
     // Escape closes the menu and restores focus to the button
@@ -664,7 +667,7 @@ describe("App shell", () => {
     expect(within(nav).getByRole("button", { name: "Navigation menu" })).toBeTruthy();
     for (const label of [
       "Portfolio",
-      "Spending",
+      "Cash flow",
       "Activity",
       "Assets",
       "Accounts",
@@ -676,7 +679,7 @@ describe("App shell", () => {
     expect(within(nav).getByRole("button", { name: "Navigation menu" })).toBeTruthy();
     for (const label of [
       "Portfolio",
-      "Spending",
+      "Cash flow",
       "Activity",
       "Assets",
       "Accounts",
@@ -700,7 +703,7 @@ describe("App shell", () => {
     expect(within(nav).getAllByRole("link")).toHaveLength(5);
   });
 
-  it("navigates to Spending from the main navigation and supports opening /spending directly", async () => {
+  it("navigates to Cash flow from the main navigation and keeps /spending opening it", async () => {
     const sampleSpendingOverrides = (query: string) => {
       if (query.includes("cashRunway")) {
         return gqlResponse({
@@ -729,7 +732,32 @@ describe("App shell", () => {
               currency: "EUR",
               isComplete: true,
               total: "1800.000000",
-              categories: [{ category: "Housing", amount: "1800.000000" }],
+              categories: [
+                {
+                  category: "Housing",
+                  amount: "1800.000000",
+                  isExceptional: false,
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (query.includes("monthlyIncome")) {
+        return gqlResponse({
+          monthlyIncome: [
+            {
+              month: "2026-03",
+              currency: "EUR",
+              isComplete: true,
+              total: "1250.000000",
+              sources: [
+                {
+                  source: "Unemployment benefit",
+                  amount: "1250.000000",
+                  isOccasional: false,
+                },
+              ],
             },
           ],
         });
@@ -741,24 +769,50 @@ describe("App shell", () => {
 
     const view = renderApp(["/portfolio"]);
 
-    fireEvent.click(screen.getByRole("link", { name: "Spending" }));
+    fireEvent.click(screen.getByRole("link", { name: "Cash flow" }));
 
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Cash flow" }),
+    ).toBeTruthy();
     const runwayCard = await screen.findByTestId("cash-runway-card");
+    const cashFlowCard = await screen.findByTestId("cash-flow-card");
     const spendingCard = await screen.findByTestId("monthly-spending-card");
     expect(runwayCard.textContent).toContain("1 year");
+    expect(cashFlowCard.textContent).toContain("Unemployment benefit");
     expect(spendingCard.textContent).toContain("€1,800.00");
     expect(
-      screen.getByRole("link", { name: "Spending" }).getAttribute("aria-current"),
+      screen
+        .getByRole("link", { name: "Cash flow" })
+        .getAttribute("aria-current"),
     ).toBe("page");
 
-    // Direct entry / reload on /spending works and supports Hide financial values
+    // Direct entry on /cash-flow works
     view.unmount();
+    const directCashFlow = renderApp(["/cash-flow"]);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Cash flow" }),
+    ).toBeTruthy();
+    expect(await screen.findByTestId("cash-flow-card")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("link", { name: "Cash flow" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
+
+    // Legacy /spending address still opens Cash flow and supports Hide financial values
+    directCashFlow.unmount();
     renderApp(["/spending"]);
 
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Cash flow" }),
+    ).toBeTruthy();
     expect(await screen.findByTestId("cash-runway-card")).toBeTruthy();
+    expect(await screen.findByTestId("cash-flow-card")).toBeTruthy();
     expect(await screen.findByTestId("monthly-spending-card")).toBeTruthy();
     expect(
-      screen.getByRole("link", { name: "Spending" }).getAttribute("aria-current"),
+      screen
+        .getByRole("link", { name: "Cash flow" })
+        .getAttribute("aria-current"),
     ).toBe("page");
 
     fireEvent.click(
@@ -768,6 +822,7 @@ describe("App shell", () => {
     await waitFor(() => {
       expect(screen.queryByText("€36,000.00")).toBeNull();
       expect(screen.queryByText("€1,800.00")).toBeNull();
+      expect(screen.queryByText("€1,250.00")).toBeNull();
     });
     expect(screen.getAllByText("€••••").length).toBeGreaterThanOrEqual(4);
   });

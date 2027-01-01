@@ -21,7 +21,7 @@ import { MARKET_DATA_POLL_INTERVAL } from "@/lib/apollo";
 
 const primaryNavItems: readonly PrimaryNavItem[] = [
   { label: "Portfolio", to: "/portfolio" },
-  { label: "Spending", to: "/spending" },
+  { label: "Cash flow", to: "/cash-flow" },
   { label: "Activity", to: "/activity" },
   { label: "Assets", to: "/assets" },
   { label: "Accounts", to: "/accounts" },
@@ -251,6 +251,7 @@ export function AppShell() {
         "TodosNav",
         "CashRunway",
         "MonthlySpending",
+        "MonthlyIncome",
       ],
     });
     setRingKey((k) => k + 1);
