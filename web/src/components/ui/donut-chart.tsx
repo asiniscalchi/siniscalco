@@ -20,7 +20,12 @@ export function DonutChart({
   if (total === 0) return null;
 
   return (
-    <PieChart width={size} height={size} margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+    <PieChart
+      accessibilityLayer={false}
+      width={size}
+      height={size}
+      margin={{ top: 0, right: 0, bottom: 0, left: 0 }}
+    >
       <Pie
         data={slices}
         cx={size / 2}
@@ -32,6 +37,7 @@ export function DonutChart({
         startAngle={90}
         endAngle={-270}
         isAnimationActive={false}
+        rootTabIndex={-1}
         stroke="none"
       >
         {slices.map((slice, i) => (
