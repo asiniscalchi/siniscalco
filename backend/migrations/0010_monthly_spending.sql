@@ -1,5 +1,5 @@
 CREATE TABLE monthly_spending (
-    month TEXT PRIMARY KEY CHECK (
+    month TEXT PRIMARY KEY NOT NULL CHECK (
         length(month) = 7
         AND month GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'
         AND substr(month, 6, 2) BETWEEN '01' AND '12'

@@ -289,4 +289,21 @@ mod tests {
         .expect("spending table lookup should succeed");
         assert_eq!(spending_tables, 2);
     }
+
+    #[tokio::test]
+    async fn monthly_spending_table_rejects_null_month() {
+        let pool = test_pool().await;
+
+        let err = sqlx::query(
+            "INSERT INTO monthly_spending (month, currency_code, is_complete) VALUES (NULL, 'EUR', 1)",
+        )
+        .execute(&pool)
+        .await
+        .expect_err("NULL month must be rejected by monthly_spending");
+
+        assert!(
+            err.to_string().contains("NOT NULL constraint failed"),
+            "unexpected error: {err}"
+        );
+    }
 }
