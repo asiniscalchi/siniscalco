@@ -825,4 +825,74 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn halfway_write_failure_rolls_back_and_leaves_old_month_intact() {
+        let pool = test_pool().await;
+
+        let original = set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-02"),
+                currency: Currency::Eur,
+                is_complete: true,
+                categories: vec![cat("Housing", "900.00"), cat("Groceries", "300.00")],
+            },
+        )
+        .await
+        .unwrap();
+
+        sqlx::query(
+            r#"
+            CREATE TRIGGER fail_second_category_insert
+            BEFORE INSERT ON monthly_spending_categories
+            WHEN NEW.category = 'Boom'
+            BEGIN
+                SELECT RAISE(ABORT, 'simulated halfway write failure');
+            END
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let err = set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-02"),
+                currency: Currency::Usd,
+                is_complete: false,
+                categories: vec![cat("NewFirst", "100.00"), cat("Boom", "200.00")],
+            },
+        )
+        .await
+        .expect_err("halfway category insert failure must abort the write");
+        assert!(
+            err.to_string().contains("simulated halfway write failure"),
+            "unexpected error: {err}"
+        );
+
+        let stored = list_monthly_spending(&pool, None).await.unwrap();
+        assert_eq!(stored, vec![original]);
+
+        sqlx::query("DROP TRIGGER fail_second_category_insert")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let updated = set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-02"),
+                currency: Currency::Usd,
+                is_complete: false,
+                categories: vec![cat("NewFirst", "100.00")],
+            },
+        )
+        .await
+        .expect("subsequent write should succeed after rolled-back failure");
+        assert_eq!(updated.currency, Currency::Usd);
+        assert!(!updated.is_complete);
+        assert_eq!(updated.total, amt("100.00"));
+    }
 }
