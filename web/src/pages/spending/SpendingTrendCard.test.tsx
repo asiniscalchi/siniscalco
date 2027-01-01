@@ -295,12 +295,12 @@ describe("SpendingTrendCard", () => {
     expect(screen.queryByTestId("spending-trend-partial-swatch")).toBeNull();
   });
 
-  it("selects a month by clicking or keyboard without focusing the plot SVG, has no tooltip, and shows ordinary/exceptional amounts in the page", () => {
+  it("selects a month by clicking or keyboard without focusing the plot SVG, has no tooltip, and shows exact total before ordinary and exceptional under the chart", () => {
     const onSelectPeriod = vi.fn();
     const months = [
       makeMonth("2026-03", [
-        makeCategory("Housing", "1000.000000"),
-        makeCategory("Taxes", "400.000000", true),
+        makeCategory("Housing", "1000.250000"),
+        makeCategory("Taxes", "400.500000", true),
       ]),
       makeMonth("2026-02", [makeCategory("Housing", "1300.000000")]),
     ];
@@ -340,19 +340,36 @@ describe("SpendingTrendCard", () => {
     // No tooltip is rendered
     expect(screen.queryByTestId("spending-trend-tooltip")).toBeNull();
 
-    // Selected month's ordinary and exceptional amounts are visible without hovering
+    // Column above bar uses whole units while the line under the chart shows exact Total before Ordinary and Exceptional
+    expect(
+      within(chartBars).getByTestId("spending-trend-total-2026-03").textContent,
+    ).toBe("€1,401");
     const summary = screen.getByTestId("spending-trend-selected-summary");
-    expect(summary.textContent).toContain("Mar 2026");
-    expect(summary.textContent).toContain("Ordinary");
-    expect(summary.textContent).toContain("€1,000.00");
-    expect(summary.textContent).toContain("Exceptional");
-    expect(summary.textContent).toContain("€400.00");
+    const summaryText = summary.textContent ?? "";
+    expect(summaryText).toContain("Mar 2026");
+    expect(summaryText).toContain("Total: €1,400.75");
+    expect(summaryText).toContain("Ordinary: €1,000.25");
+    expect(summaryText).toContain("Exceptional: €400.50");
+    expect(summaryText.indexOf("Total:")).toBeLessThan(
+      summaryText.indexOf("Ordinary:"),
+    );
+    expect(summaryText.indexOf("Ordinary:")).toBeLessThan(
+      summaryText.indexOf("Exceptional:"),
+    );
+
+    // Accessible name and hidden table keep exact amounts
+    const colMar = screen.getByTestId("spending-trend-column-2026-03");
+    expect(colMar.getAttribute("aria-label")).toContain(
+      "total €1,400.75, ordinary €1,000.25, exceptional €400.50",
+    );
+    expect(screen.getByTestId("spending-trend-table").textContent).toContain(
+      "€1,400.75",
+    );
 
     // Only the individual columns have role="button" and keep visible keyboard focus
     const plotButtons = chartBars.querySelectorAll('[role="button"]');
     expect(plotButtons).toHaveLength(2);
 
-    const colMar = screen.getByTestId("spending-trend-column-2026-03");
     const colFeb = screen.getByTestId("spending-trend-column-2026-02");
     expect(colMar.getAttribute("tabindex")).toBe("0");
     const colClass = colMar.getAttribute("class") ?? "";
@@ -381,7 +398,7 @@ describe("SpendingTrendCard", () => {
       makeMonth("2026-02", [makeCategory("Misc", "0.000000")]),
     ];
 
-    renderTrendCard(months);
+    renderTrendCard(months, { selectedPeriod: "2026-03" });
 
     const chartBars = screen.getByTestId("spending-trend-chart-bars");
     expect(screen.getByTestId("spending-trend-column-2026-03")).toBeTruthy();
@@ -392,6 +409,9 @@ describe("SpendingTrendCard", () => {
     expect(
       within(chartBars).getByTestId("spending-trend-total-2026-02").textContent,
     ).toBe("€0");
+    expect(
+      screen.getByTestId("spending-trend-selected-summary").textContent,
+    ).toContain("Total: -€80.00");
   });
 
   it("writes rounded whole-unit totals above columns at every width and prevents overlap for five-digit totals at 320px", () => {
@@ -521,11 +541,16 @@ describe("SpendingTrendCard", () => {
       within(chartBars).getByTestId("spending-trend-total-2026-04").textContent,
     ).toBe("€1,000");
 
-    // Selected CHF month summary also uses CHF
+    // Selected CHF month summary also uses CHF with exact Total before Ordinary and Exceptional
     const summary = screen.getByTestId("spending-trend-selected-summary");
-    expect(summary.textContent).toContain("600.00 CHF");
-    expect(summary.textContent).toContain("200.00 CHF");
-    expect(summary.textContent).not.toContain("€");
+    const summaryText = summary.textContent ?? "";
+    expect(summaryText).toContain("Total: 800.00 CHF");
+    expect(summaryText).toContain("600.00 CHF");
+    expect(summaryText).toContain("200.00 CHF");
+    expect(summaryText.indexOf("Total:")).toBeLessThan(
+      summaryText.indexOf("Ordinary:"),
+    );
+    expect(summaryText).not.toContain("€");
     expect(screen.queryByText(/1,800/)).toBeNull();
   });
 
