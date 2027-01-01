@@ -125,7 +125,6 @@ export function SpendingPage() {
     spendingMonths && spendingMonths.length === 0,
   );
 
-  const hasRunwayCard = Boolean(runway && runway.status !== "NO_SPENDING_DATA");
   const hasSpendingCard = Boolean(spendingMonths && spendingMonths.length > 0);
 
   function retryRunway() {
@@ -189,7 +188,9 @@ export function SpendingPage() {
           title="Could not load cash runway"
         />
       ) : null}
-      {hasRunwayCard ? <CashRunwayCard runway={runway} /> : null}
+      {runway && runway.status !== "NO_SPENDING_DATA" ? (
+        <CashRunwayCard runway={runway} />
+      ) : null}
 
       {isSpendingInitialLoading ? (
         <SpendingLoadingState
