@@ -55,6 +55,8 @@ interface ReferenceLineShapeProps {
 
 const CHART_HEIGHT = 212;
 const LABEL_FONT_SIZE = 10;
+const X_AXIS_HEIGHT_COMPACT = 20;
+const X_AXIS_HEIGHT_WITH_PARTIAL = 36;
 const PARTIAL_PATTERNS = [
   { id: "trend-partial-ordinary", color: TREND_ORDINARY_COLOR, strokeOpacity: 0.75 },
   { id: "trend-partial-exceptional", color: TREND_EXCEPTIONAL_COLOR, strokeOpacity: 0.85 },
@@ -289,7 +291,7 @@ export function SpendingTrendCard({
       >
         <text
           className="select-none tabular-nums"
-          dy={13}
+          dy={14}
           fill={isSelected ? "var(--foreground)" : "var(--muted-foreground)"}
           fontSize={LABEL_FONT_SIZE}
           fontWeight={isSelected ? 700 : 500}
@@ -301,7 +303,7 @@ export function SpendingTrendCard({
           <text
             className="select-none"
             data-testid={`spending-trend-partial-${month}`}
-            dy={25}
+            dy={27}
             fill="#d97706"
             fontSize={9}
             fontWeight={600}
@@ -485,10 +487,16 @@ export function SpendingTrendCard({
               <XAxis
                 axisLine={{ stroke: "var(--border)" }}
                 dataKey="month"
-                height={trend.hasAnyPartial ? 32 : 20}
+                height={
+                  trend.hasAnyPartial
+                    ? X_AXIS_HEIGHT_WITH_PARTIAL
+                    : X_AXIS_HEIGHT_COMPACT
+                }
                 interval={0}
                 tick={renderMonthTick}
                 tickLine={false}
+                tickMargin={0}
+                tickSize={0}
               />
               <YAxis domain={[0, trend.yMax]} hide />
               <Bar
