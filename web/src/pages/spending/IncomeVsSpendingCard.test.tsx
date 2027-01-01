@@ -643,4 +643,75 @@ describe("IncomeVsSpendingCard", () => {
       "Mar 2026",
     );
   });
+
+  it("places income and spending of the same month close together with clearly more space between months at both narrow and wide widths", () => {
+    function getPathHorizontalBounds(el: Element): { left: number; right: number } {
+      const d = el.getAttribute("d") ?? "";
+      const xs = Array.from(d.matchAll(/[MLQ\s](-?\d+(?:\.\d+)?),-?\d+(?:\.\d+)?/g)).map(
+        (m) => Number(m[1]),
+      );
+      return { left: Math.min(...xs), right: Math.max(...xs) };
+    }
+
+    const months = ["2025-12", "2026-01", "2026-02", "2026-03", "2026-04", "2026-05"];
+    const income = months.map((m) =>
+      makeIncome(m, [{ source: "Benefit", amount: "1500.000000" }]),
+    );
+    const spending = months.map((m) => makeSpending(m, "2000.000000"));
+
+    // Narrow 320px viewport (264px chart container)
+    vi.stubGlobal("ResizeObserver", ResizeObserverMock);
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({
+        width: 264,
+        height: 212,
+        top: 0,
+        left: 0,
+        right: 264,
+        bottom: 212,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+    try {
+      const { unmount } = renderCard(income, spending);
+      const incJan = getPathHorizontalBounds(
+        screen.getByTestId("cash-flow-bar-regular-2026-01"),
+      );
+      const spendJan = getPathHorizontalBounds(
+        screen.getByTestId("cash-flow-bar-spending-2026-01"),
+      );
+      const incFeb = getPathHorizontalBounds(
+        screen.getByTestId("cash-flow-bar-regular-2026-02"),
+      );
+      const narrowInnerGap = spendJan.left - incJan.right;
+      const narrowOuterGap = incFeb.left - spendJan.right;
+      expect(narrowInnerGap).toBeGreaterThan(0);
+      expect(narrowInnerGap).toBeLessThanOrEqual(2.5);
+      expect(narrowOuterGap).toBeGreaterThanOrEqual(narrowInnerGap * 3);
+      unmount();
+    } finally {
+      rectSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+
+    // Desktop width (600px default)
+    renderCard(income, spending);
+    const incJan = getPathHorizontalBounds(
+      screen.getByTestId("cash-flow-bar-regular-2026-01"),
+    );
+    const spendJan = getPathHorizontalBounds(
+      screen.getByTestId("cash-flow-bar-spending-2026-01"),
+    );
+    const incFeb = getPathHorizontalBounds(
+      screen.getByTestId("cash-flow-bar-regular-2026-02"),
+    );
+    const wideInnerGap = spendJan.left - incJan.right;
+    const wideOuterGap = incFeb.left - spendJan.right;
+    expect(wideInnerGap).toBeGreaterThan(0);
+    expect(wideInnerGap).toBeLessThanOrEqual(2.5);
+    expect(wideOuterGap).toBeGreaterThanOrEqual(wideInnerGap * 5);
+  });
 });
