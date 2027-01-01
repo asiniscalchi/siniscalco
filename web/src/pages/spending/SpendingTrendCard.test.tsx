@@ -6,6 +6,7 @@ import {
   TREND_ORDINARY_COLOR,
 } from "@/lib/colors";
 import { UiStateProvider } from "@/lib/ui-state-provider";
+import { ResizeObserverMock } from "@/test/browser-mocks";
 
 import {
   buildSpendingModel,
@@ -135,13 +136,13 @@ describe("SpendingTrendCard", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
-    // Visible totals inside the chart (outside the sr-only table)
+    // Visible totals inside the chart (outside the sr-only table) are in whole units
     expect(
       within(chartBars).getByTestId("spending-trend-total-2025-12").textContent,
-    ).toBe("€900.00");
+    ).toBe("€900");
     expect(
       within(chartBars).getByTestId("spending-trend-total-2026-05").textContent,
-    ).toBe("€1,500.00");
+    ).toBe("€1,500");
 
     // Month ticks formatted as Mon YYYY where year starts/changes, Mon otherwise; never YYYY-MM
     expect(chartBars.textContent).toContain("Dec 2025");
@@ -387,10 +388,100 @@ describe("SpendingTrendCard", () => {
     expect(screen.getByTestId("spending-trend-column-2026-02")).toBeTruthy();
     expect(
       within(chartBars).getByTestId("spending-trend-total-2026-03").textContent,
-    ).toBe("-€80.00");
+    ).toBe("-€80");
     expect(
       within(chartBars).getByTestId("spending-trend-total-2026-02").textContent,
-    ).toBe("€0.00");
+    ).toBe("€0");
+  });
+
+  it("writes rounded whole-unit totals above columns at every width and prevents overlap for five-digit totals at 320px", () => {
+    const months = [
+      makeMonth("2026-05", [makeCategory("Housing", "12345.670000")]),
+      makeMonth("2026-04", [makeCategory("Housing", "24890.400000")]),
+      makeMonth("2026-03", [makeCategory("Housing", "15432.500000")]),
+      makeMonth("2026-02", [makeCategory("Housing", "18765.100000")]),
+      makeMonth("2026-01", [makeCategory("Housing", "22110.900000")]),
+      makeMonth("2025-12", [makeCategory("Housing", "19500.000000")]),
+    ];
+
+    // At 320px viewport: 320 - 32 (AppShell px-4) - 24 (CardContent px-3) = 264px container
+    // With BarChart left/right margin 6 -> 252px plot -> 42px per column slot.
+    vi.stubGlobal("ResizeObserver", ResizeObserverMock);
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({
+        width: 264,
+        height: 212,
+        top: 0,
+        left: 0,
+        right: 264,
+        bottom: 212,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+    try {
+      const { unmount } = renderTrendCard(months, { selectedPeriod: "2026-05" });
+
+      const chartBars = screen.getByTestId("spending-trend-chart-bars");
+      const svg = chartBars.querySelector("svg.recharts-surface");
+      expect(Number(svg?.getAttribute("width"))).toBe(264);
+
+      const expectedWhole = [
+        ["2025-12", "€19,500"],
+        ["2026-01", "€22,111"],
+        ["2026-02", "€18,765"],
+        ["2026-03", "€15,433"],
+        ["2026-04", "€24,890"],
+        ["2026-05", "€12,346"],
+      ] as const;
+
+      const labelEls = expectedWhole.map(([month, expected]) => {
+        const el = within(chartBars).getByTestId(`spending-trend-total-${month}`);
+        expect(el.textContent).toBe(expected);
+        return el;
+      });
+
+      // All 6 labels share one uniform shrunk font size that fits inside 42px slots without overlap
+      const fontSizes = labelEls.map((el) => Number(el.getAttribute("font-size")));
+      expect(new Set(fontSizes).size).toBe(1);
+      const narrowFontSize = fontSizes[0];
+      expect(narrowFontSize).toBeLessThan(10);
+      expect(narrowFontSize).toBeGreaterThanOrEqual(7.5);
+
+      // Verify adjacent column centers are 42px apart and rendered 5-digit width (~4.1em) leaves room
+      const centers = labelEls.map((el) => Number(el.getAttribute("x")));
+      for (let i = 1; i < centers.length; i += 1) {
+        const slotDistance = centers[i] - centers[i - 1];
+        expect(slotDistance).toBeCloseTo(42, 0);
+        // Conservative upper bound for "€12,346" in Geist tabular-nums (~4.1em)
+        const estimatedWidthPx = 4.1 * narrowFontSize;
+        expect(estimatedWidthPx).toBeLessThan(slotDistance - 4);
+      }
+
+      // Hidden table and accessible column names still keep exact two-decimal amounts
+      const table = screen.getByTestId("spending-trend-table");
+      expect(table.textContent).toContain("€12,345.67");
+      expect(table.textContent).toContain("€24,890.40");
+      expect(
+        screen
+          .getByTestId("spending-trend-column-2026-05")
+          .getAttribute("aria-label"),
+      ).toContain("total €12,345.67");
+
+      unmount();
+    } finally {
+      rectSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+
+    // At wider desktop width (600px default initialDimension), totals stay whole units at 10px
+    renderTrendCard(months, { selectedPeriod: "2026-05" });
+    const wideChart = screen.getByTestId("spending-trend-chart-bars");
+    const wideTotal = within(wideChart).getByTestId("spending-trend-total-2026-05");
+    expect(wideTotal.textContent).toBe("€12,346");
+    expect(Number(wideTotal.getAttribute("font-size"))).toBe(10);
   });
 
   it("scales mixed currencies per currency, omits the average line, and renders non-EUR currency codes visibly", () => {
@@ -417,17 +508,18 @@ describe("SpendingTrendCard", () => {
     const chartBars = screen.getByTestId("spending-trend-chart-bars");
     expect(chartBars.querySelector("line.recharts-reference-line-line")).toBeNull();
 
-    // Visible CHF total outside the sr-only table shows CHF, not EUR
+    // Visible CHF total outside the sr-only table shows whole-unit CHF, not EUR
     const chfTotal = within(chartBars).getByTestId(
       "spending-trend-total-2026-05",
     ).textContent;
-    expect(chfTotal).toContain("800.00");
+    expect(chfTotal).toContain("800");
+    expect(chfTotal).not.toContain("800.00");
     expect(chfTotal).toContain("CHF");
     expect(chfTotal).not.toContain("€");
 
     expect(
       within(chartBars).getByTestId("spending-trend-total-2026-04").textContent,
-    ).toBe("€1,000.00");
+    ).toBe("€1,000");
 
     // Selected CHF month summary also uses CHF
     const summary = screen.getByTestId("spending-trend-selected-summary");

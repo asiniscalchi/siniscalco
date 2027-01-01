@@ -19,6 +19,8 @@ import { MoneyText } from "@/lib/money";
 import { useUiState } from "@/lib/ui-state";
 
 import {
+  DECIMAL_SCALE,
+  divideExact,
   formatSpendingMonth,
   formatSpendingMonthShort,
   type SpendingPeriodId,
@@ -38,6 +40,7 @@ interface BarRenderProps {
   width?: number;
   height?: number;
   payload?: TrendChartDatum;
+  parentViewBox?: { width?: number };
 }
 
 interface TickRenderProps {
@@ -55,6 +58,14 @@ interface ReferenceLineShapeProps {
 
 const CHART_HEIGHT = 212;
 const LABEL_FONT_SIZE = 10;
+const MIN_LABEL_FONT_SIZE = 7.5;
+const LABEL_SLOT_GUTTER_PX = 6;
+const SUFFIX_SPLIT_SLOT_WIDTH = 72;
+const MICRO_UNIT_SCALE = 10n ** BigInt(DECIMAL_SCALE);
+const WHOLE_UNIT_MONEY_OPTIONS = {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0,
+} as const;
 const X_AXIS_HEIGHT_COMPACT = 20;
 const X_AXIS_HEIGHT_WITH_PARTIAL = 36;
 const PARTIAL_PATTERN_FILL_OPACITY = 0.32;
@@ -147,6 +158,60 @@ function PartialLegendSwatch() {
   );
 }
 
+function formatColumnTotal(
+  totalMicros: bigint,
+  currency: string,
+  hideValues: boolean,
+): string {
+  const wholeUnits = divideExact(totalMicros, MICRO_UNIT_SCALE).toString();
+  return formatMoney(
+    wholeUnits,
+    currency,
+    hideValues,
+    WHOLE_UNIT_MONEY_OPTIONS,
+  ).text;
+}
+
+function estimateLabelEmWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    if (ch === "," || ch === ".") {
+      width += 0.32;
+    } else if (ch === "-" || ch === "+" || ch === " ") {
+      width += 0.45;
+    } else if (ch >= "0" && ch <= "9") {
+      width += 0.64;
+    } else {
+      width += 0.7;
+    }
+  }
+  return width;
+}
+
+function computeTotalLabelFontSize(
+  labels: string[],
+  slotWidth: number,
+): number {
+  const shouldSplitSuffix = slotWidth < SUFFIX_SPLIT_SLOT_WIDTH;
+  let maxEm = 0;
+  for (const label of labels) {
+    const parts = label.includes(" ") ? label.split(" ") : null;
+    const lines =
+      shouldSplitSuffix && parts !== null && parts.length === 2
+        ? parts
+        : [label];
+    for (const line of lines) {
+      maxEm = Math.max(maxEm, estimateLabelEmWidth(line));
+    }
+  }
+  if (maxEm <= 0) {
+    return LABEL_FONT_SIZE;
+  }
+  const availablePx = Math.max(16, slotWidth - LABEL_SLOT_GUTTER_PX);
+  const stepped = Math.floor((availablePx / maxEm) * 2) / 2;
+  return Math.max(MIN_LABEL_FONT_SIZE, Math.min(LABEL_FONT_SIZE, stepped));
+}
+
 function roundedTopRectPath(
   x: number,
   y: number,
@@ -190,7 +255,11 @@ export function SpendingTrendCard({
           item.month,
           index > 0 ? trend.months[index - 1].month : undefined,
         ),
-        totalLabel: formatMoney(item.total, item.currency, hideValues).text,
+        totalLabel: formatColumnTotal(
+          item.totalMicros,
+          item.currency,
+          hideValues,
+        ),
         remainingDraw: Math.max(0.01, trend.yMax - item.totalDraw),
       })),
     [trend.months, trend.yMax, hideValues],
@@ -302,7 +371,7 @@ export function SpendingTrendCard({
   }
 
   function renderRemainingSpacer(props: BarRenderProps) {
-    const { x = 0, y = 0, width = 0, height = 0, payload } = props;
+    const { x = 0, y = 0, width = 0, height = 0, payload, parentViewBox } = props;
     if (!payload || width <= 0) return <g />;
 
     const centerX = x + width / 2;
@@ -310,10 +379,19 @@ export function SpendingTrendCard({
     const label = payload.totalLabel;
     const isNegative = payload.totalMicros < 0n;
     const isSelected = selectedPeriod === payload.month;
+    const slotWidth =
+      parentViewBox?.width && chartData.length > 0
+        ? parentViewBox.width / chartData.length
+        : width / 0.64;
+    const labelFontSize = computeTotalLabelFontSize(
+      chartData.map((d) => d.totalLabel),
+      slotWidth,
+    );
 
-    // For suffix currencies like "800.00 CHF" in tight columns, wrap onto two lines.
+    // For suffix currencies like "800 CHF" in tight columns, wrap onto two lines.
     const parts = label.includes(" ") ? label.split(" ") : null;
-    const shouldSplit = parts !== null && parts.length === 2 && width < 58;
+    const shouldSplit =
+      parts !== null && parts.length === 2 && slotWidth < SUFFIX_SPLIT_SLOT_WIDTH;
 
     return (
       <g
@@ -337,7 +415,7 @@ export function SpendingTrendCard({
                 ? "var(--foreground)"
                 : "var(--muted-foreground)"
           }
-          fontSize={LABEL_FONT_SIZE}
+          fontSize={labelFontSize}
           fontWeight={isSelected ? 600 : 500}
           textAnchor="middle"
           x={centerX}
@@ -348,7 +426,7 @@ export function SpendingTrendCard({
               <tspan dy="0" x={centerX}>
                 {parts[0]}
               </tspan>
-              <tspan dy="11" x={centerX}>
+              <tspan dy={Math.ceil(labelFontSize + 1)} x={centerX}>
                 {parts[1]}
               </tspan>
             </>
