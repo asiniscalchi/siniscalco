@@ -4,12 +4,12 @@ use sqlx::SqlitePool;
 use crate::{
     AccountId, AssetId, PRODUCT_BASE_CURRENCY, SharedFxRefreshStatus, compact_decimal_output,
     convert_asset_total_cost_basis_in_currency, convert_asset_total_value_in_currency, fmt_amount,
-    fmt_opt_amount, get_account, get_account_value_summary, get_asset, get_portfolio_summary,
-    get_transaction, list_account_balances, list_account_positions, list_account_summaries,
-    list_all_cash_movements, list_asset_transactions, list_assets, list_cash_movements,
-    list_currencies, list_fx_rate_summary, list_monthly_spending, list_portfolio_snapshots,
-    list_todos, list_transactions, list_transfers, list_transfers_by_account,
-    storage::StorageError,
+    fmt_opt_amount, get_account, get_account_value_summary, get_asset, get_cash_runway,
+    get_portfolio_summary, get_transaction, list_account_balances, list_account_positions,
+    list_account_summaries, list_all_cash_movements, list_asset_transactions, list_assets,
+    list_cash_movements, list_currencies, list_fx_rate_summary, list_monthly_spending,
+    list_portfolio_snapshots, list_todos, list_transactions, list_transfers,
+    list_transfers_by_account, storage::StorageError,
 };
 
 use super::types::*;
@@ -369,6 +369,40 @@ impl QueryRoot {
             .map_err(storage_to_gql)?;
         Ok(months.into_iter().map(to_monthly_spending_month).collect())
     }
+
+    async fn cash_runway(&self, ctx: &Context<'_>) -> async_graphql::Result<CashRunway> {
+        let pool = ctx.data::<SqlitePool>()?;
+        let runway = get_cash_runway(pool, PRODUCT_BASE_CURRENCY)
+            .await
+            .map_err(storage_to_gql)?;
+        Ok(to_cash_runway(runway))
+    }
+}
+
+fn to_cash_runway_figure(figure: crate::CashRunwayFigure) -> CashRunwayFigure {
+    CashRunwayFigure {
+        average_monthly_spending: fmt_amount(&figure.average_monthly_spending),
+        runway_months: figure.runway_months,
+        runway_years: figure.runway_years,
+        runway_remaining_months: figure.runway_remaining_months,
+        exact_months: fmt_amount(&figure.exact_months),
+    }
+}
+
+fn to_cash_runway(runway: crate::CashRunwayRecord) -> CashRunway {
+    CashRunway {
+        status: runway.status.into(),
+        display_currency: runway.display_currency.as_str().to_string(),
+        cash_amount: fmt_opt_amount(runway.cash_amount.as_ref()),
+        months_used: runway
+            .months_used
+            .into_iter()
+            .map(|m| m.to_string())
+            .collect(),
+        is_stale: runway.is_stale,
+        all_spending: runway.all_spending.map(to_cash_runway_figure),
+        without_exceptional: runway.without_exceptional.map(to_cash_runway_figure),
+    }
 }
 
 fn to_monthly_spending_month(month: crate::MonthlySpendingMonthRecord) -> MonthlySpendingMonth {
@@ -384,6 +418,7 @@ fn to_monthly_spending_month(month: crate::MonthlySpendingMonthRecord) -> Monthl
             .map(|c| MonthlySpendingCategory {
                 category: c.category,
                 amount: fmt_amount(&c.amount),
+                is_exceptional: c.is_exceptional,
             })
             .collect(),
     }

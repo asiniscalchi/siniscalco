@@ -138,6 +138,37 @@ impl From<crate::FxRefreshAvailability> for RefreshAvailability {
     }
 }
 
+#[derive(Enum, Copy, Clone, Eq, PartialEq)]
+pub enum CashRunwayStatus {
+    #[graphql(name = "OK")]
+    Ok,
+    #[graphql(name = "NO_SPENDING_DATA")]
+    NoSpendingData,
+    #[graphql(name = "NO_USABLE_MONTHS")]
+    NoUsableMonths,
+    #[graphql(name = "NON_POSITIVE_SPENDING")]
+    NonPositiveSpending,
+    #[graphql(name = "CASH_CONVERSION_UNAVAILABLE")]
+    CashConversionUnavailable,
+    #[graphql(name = "SPENDING_CONVERSION_UNAVAILABLE")]
+    SpendingConversionUnavailable,
+}
+
+impl From<crate::CashRunwayStatus> for CashRunwayStatus {
+    fn from(status: crate::CashRunwayStatus) -> Self {
+        match status {
+            crate::CashRunwayStatus::Ok => Self::Ok,
+            crate::CashRunwayStatus::NoSpendingData => Self::NoSpendingData,
+            crate::CashRunwayStatus::NoUsableMonths => Self::NoUsableMonths,
+            crate::CashRunwayStatus::NonPositiveSpending => Self::NonPositiveSpending,
+            crate::CashRunwayStatus::CashConversionUnavailable => Self::CashConversionUnavailable,
+            crate::CashRunwayStatus::SpendingConversionUnavailable => {
+                Self::SpendingConversionUnavailable
+            }
+        }
+    }
+}
+
 // ── Input types ───────────────────────────────────────────────────────────────
 
 #[derive(InputObject)]
@@ -393,6 +424,7 @@ pub struct PortfolioSnapshot {
 pub struct MonthlySpendingCategory {
     pub category: String,
     pub amount: String,
+    pub is_exceptional: bool,
 }
 
 #[derive(SimpleObject)]
@@ -403,4 +435,24 @@ pub struct MonthlySpendingMonth {
     pub total: String,
     pub updated_at: String,
     pub categories: Vec<MonthlySpendingCategory>,
+}
+
+#[derive(SimpleObject)]
+pub struct CashRunwayFigure {
+    pub average_monthly_spending: String,
+    pub runway_months: i64,
+    pub runway_years: i64,
+    pub runway_remaining_months: i64,
+    pub exact_months: String,
+}
+
+#[derive(SimpleObject)]
+pub struct CashRunway {
+    pub status: CashRunwayStatus,
+    pub display_currency: String,
+    pub cash_amount: Option<String>,
+    pub months_used: Vec<String>,
+    pub is_stale: bool,
+    pub all_spending: Option<CashRunwayFigure>,
+    pub without_exceptional: Option<CashRunwayFigure>,
 }

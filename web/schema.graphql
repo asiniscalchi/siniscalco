@@ -108,6 +108,33 @@ input CashMovementInput {
 	notes: String
 }
 
+type CashRunway {
+	status: CashRunwayStatus!
+	displayCurrency: String!
+	cashAmount: String
+	monthsUsed: [String!]!
+	isStale: Boolean!
+	allSpending: CashRunwayFigure
+	withoutExceptional: CashRunwayFigure
+}
+
+type CashRunwayFigure {
+	averageMonthlySpending: String!
+	runwayMonths: Int!
+	runwayYears: Int!
+	runwayRemainingMonths: Int!
+	exactMonths: String!
+}
+
+enum CashRunwayStatus {
+	OK
+	NO_SPENDING_DATA
+	NO_USABLE_MONTHS
+	NON_POSITIVE_SPENDING
+	CASH_CONVERSION_UNAVAILABLE
+	SPENDING_CONVERSION_UNAVAILABLE
+}
+
 type FxRateSummary {
 	targetCurrency: String!
 	rates: [FxRateSummaryItem!]!
@@ -124,6 +151,7 @@ type FxRateSummaryItem {
 type MonthlySpendingCategory {
 	category: String!
 	amount: String!
+	isExceptional: Boolean!
 }
 
 type MonthlySpendingMonth {
@@ -222,6 +250,7 @@ type QueryRoot {
 	currencies: [String!]!
 	fxRates: FxRateSummary!
 	monthlySpending(limit: Int): [MonthlySpendingMonth!]!
+	cashRunway: CashRunway!
 }
 
 enum RefreshAvailability {
