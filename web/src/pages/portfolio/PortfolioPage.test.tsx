@@ -597,4 +597,118 @@ describe("PortfolioPage", () => {
     expect(screen.getAllByText("€100.00").length).toBeGreaterThan(0);
     expect(screen.getByText("+€6.00")).toBeTruthy();
   });
+
+  it("renders the monthly spending card on the portfolio page when spending data exists", async () => {
+    vi.mocked(fetch).mockImplementation((_input, init) => {
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as { query: string })
+        : null;
+      const query = body?.query ?? "";
+
+      if (query.includes("monthlySpending")) {
+        return gqlResponse({
+          monthlySpending: [
+            {
+              month: "2026-03",
+              currency: "EUR",
+              isComplete: true,
+              total: "1250.000000",
+              categories: [
+                { category: "Housing", amount: "900.000000" },
+                { category: "Groceries", amount: "350.000000" },
+              ],
+            },
+          ],
+        });
+      }
+
+      if (query.includes("portfolio")) {
+        return gqlResponse({
+          portfolio: {
+            displayCurrency: "EUR",
+            totalValueStatus: "OK",
+            totalValueAmount: "500.00000000",
+            accountTotals: [],
+            cashByCurrency: [
+              {
+                currency: "EUR",
+                amount: "500.00000000",
+                convertedAmount: "500.00000000",
+              },
+            ],
+            fxLastUpdated: null,
+            fxRefreshStatus: "AVAILABLE",
+            fxRefreshError: null,
+            allocationTotals: [{ label: "Cash", amount: "500.00000000" }],
+            allocationIsPartial: false,
+            holdings: [],
+            holdingsIsPartial: false,
+          },
+        });
+      }
+
+      if (query.includes("fxRates")) {
+        return gqlResponse({ fxRates: defaultFxRates });
+      }
+
+      throw new Error(`Unhandled GQL query: ${query}`);
+    });
+
+    renderPortfolioPage();
+
+    expect((await screen.findAllByText("€500.00")).length).toBeGreaterThan(0);
+    expect(await screen.findByText("Monthly spending")).toBeTruthy();
+    expect(screen.getByText("€1,250.00")).toBeTruthy();
+    expect(screen.getByText("€900.00")).toBeTruthy();
+  });
+
+  it("keeps the portfolio page working when loading monthly spending fails", async () => {
+    vi.mocked(fetch).mockImplementation((_input, init) => {
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as { query: string })
+        : null;
+      const query = body?.query ?? "";
+
+      if (query.includes("monthlySpending")) {
+        return Promise.reject(new Error("spending endpoint failed"));
+      }
+
+      if (query.includes("portfolio")) {
+        return gqlResponse({
+          portfolio: {
+            displayCurrency: "EUR",
+            totalValueStatus: "OK",
+            totalValueAmount: "500.00000000",
+            accountTotals: [],
+            cashByCurrency: [
+              {
+                currency: "EUR",
+                amount: "500.00000000",
+                convertedAmount: "500.00000000",
+              },
+            ],
+            fxLastUpdated: null,
+            fxRefreshStatus: "AVAILABLE",
+            fxRefreshError: null,
+            allocationTotals: [{ label: "Cash", amount: "500.00000000" }],
+            allocationIsPartial: false,
+            holdings: [],
+            holdingsIsPartial: false,
+          },
+        });
+      }
+
+      if (query.includes("fxRates")) {
+        return gqlResponse({ fxRates: defaultFxRates });
+      }
+
+      throw new Error(`Unhandled GQL query: ${query}`);
+    });
+
+    renderPortfolioPage();
+
+    expect((await screen.findAllByText("€500.00")).length).toBeGreaterThan(0);
+    expect(screen.getByText("Allocation")).toBeTruthy();
+    expect(screen.queryByText("Monthly spending")).toBeNull();
+  });
 });

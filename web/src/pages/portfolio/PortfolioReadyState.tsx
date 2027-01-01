@@ -4,6 +4,7 @@ import { useUiState } from "@/lib/ui-state";
 
 import { TopMoversCard } from "@/pages/assets/TopMoversCard";
 import { AllocationCard } from "./AllocationCard";
+import { MonthlySpendingCard } from "./MonthlySpendingCard";
 import { PortfolioAccountBreakdown } from "./PortfolioAccountBreakdown";
 import { PortfolioEmptyState } from "./PortfolioEmptyState";
 import { PortfolioHistoryCard } from "./PortfolioHistoryCard";
@@ -28,6 +29,7 @@ export function PortfolioReadyState({ summary, assetTypeById }: { summary: Portf
     return (
       <div className="flex flex-col gap-4">
         <PortfolioEmptyState />
+        <MonthlySpendingCard />
       </div>
     );
   }
@@ -61,6 +63,7 @@ export function PortfolioReadyState({ summary, assetTypeById }: { summary: Portf
           />
         </div>
       </div>
+      <MonthlySpendingCard />
     </div>
   );
 }
