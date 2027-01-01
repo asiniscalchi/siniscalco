@@ -116,6 +116,7 @@ async fn list_tools_returns_remaining_tool_set() {
             "delete_asset",
             "delete_transaction",
             "delete_transfer",
+            "get_cash_runway",
             "list_accounts",
             "list_assets",
             "list_monthly_spending",
@@ -194,6 +195,10 @@ fn parse_resource_uri_recognises_supported_schemes() {
         parse_resource_uri("portfolio://spending"),
         Some(ResourceRef::PortfolioSpending)
     );
+    assert_eq!(
+        parse_resource_uri("portfolio://cash-runway"),
+        Some(ResourceRef::PortfolioCashRunway)
+    );
 }
 
 #[test]
@@ -241,6 +246,7 @@ async fn list_resources_includes_accounts_assets_and_portfolio_singletons() {
     assert!(uris.contains(&"portfolio://snapshots"), "{uris:?}");
     assert!(uris.contains(&"portfolio://allocation"), "{uris:?}");
     assert!(uris.contains(&"portfolio://spending"), "{uris:?}");
+    assert!(uris.contains(&"portfolio://cash-runway"), "{uris:?}");
 }
 
 #[tokio::test]
@@ -991,10 +997,12 @@ async fn set_and_read_back_monthly_spending_via_tool_and_resource() {
                 MonthlySpendingCategoryArg {
                     category: "Housing".to_string(),
                     amount: "950.00".to_string(),
+                    is_exceptional: None,
                 },
                 MonthlySpendingCategoryArg {
                     category: "Groceries".to_string(),
                     amount: "320.45".to_string(),
+                    is_exceptional: None,
                 },
             ],
         }))
@@ -1017,10 +1025,12 @@ async fn set_and_read_back_monthly_spending_via_tool_and_resource() {
                 MonthlySpendingCategoryArg {
                     category: "Transport".to_string(),
                     amount: "180.50".to_string(),
+                    is_exceptional: None,
                 },
                 MonthlySpendingCategoryArg {
                     category: "Travel".to_string(),
                     amount: "-45.25".to_string(),
+                    is_exceptional: None,
                 },
             ],
         }))
@@ -1101,10 +1111,12 @@ async fn set_monthly_spending_replaces_month_and_keeps_other_months_on_invalid_u
                 MonthlySpendingCategoryArg {
                     category: "Housing".to_string(),
                     amount: "1000".to_string(),
+                    is_exceptional: None,
                 },
                 MonthlySpendingCategoryArg {
                     category: "Dining".to_string(),
                     amount: "200".to_string(),
+                    is_exceptional: None,
                 },
             ],
         }))
@@ -1119,6 +1131,7 @@ async fn set_monthly_spending_replaces_month_and_keeps_other_months_on_invalid_u
             categories: vec![MonthlySpendingCategoryArg {
                 category: "Housing".to_string(),
                 amount: "1050".to_string(),
+                is_exceptional: None,
             }],
         }))
         .await;
@@ -1138,10 +1151,12 @@ async fn set_monthly_spending_replaces_month_and_keeps_other_months_on_invalid_u
                 MonthlySpendingCategoryArg {
                     category: "Housing".to_string(),
                     amount: "999".to_string(),
+                    is_exceptional: None,
                 },
                 MonthlySpendingCategoryArg {
                     category: "Bad".to_string(),
                     amount: "not-a-number".to_string(),
+                    is_exceptional: None,
                 },
             ],
         }))
@@ -1172,6 +1187,7 @@ async fn set_monthly_spending_rejects_all_invalid_inputs_with_clear_messages() {
                 categories: vec![MonthlySpendingCategoryArg {
                     category: "Food".to_string(),
                     amount: "10".to_string(),
+                    is_exceptional: None,
                 }],
             },
             "month must use YYYY-MM",
@@ -1184,6 +1200,7 @@ async fn set_monthly_spending_rejects_all_invalid_inputs_with_clear_messages() {
                 categories: vec![MonthlySpendingCategoryArg {
                     category: "Food".to_string(),
                     amount: "10".to_string(),
+                    is_exceptional: None,
                 }],
             },
             "currency must be one of: EUR, USD, GBP, CHF",
@@ -1205,6 +1222,7 @@ async fn set_monthly_spending_rejects_all_invalid_inputs_with_clear_messages() {
                 categories: vec![MonthlySpendingCategoryArg {
                     category: "  ".to_string(),
                     amount: "10".to_string(),
+                    is_exceptional: None,
                 }],
             },
             "category must not be empty",
@@ -1218,10 +1236,12 @@ async fn set_monthly_spending_rejects_all_invalid_inputs_with_clear_messages() {
                     MonthlySpendingCategoryArg {
                         category: "Food".to_string(),
                         amount: "10".to_string(),
+                        is_exceptional: None,
                     },
                     MonthlySpendingCategoryArg {
                         category: "food".to_string(),
                         amount: "20".to_string(),
+                        is_exceptional: None,
                     },
                 ],
             },
@@ -1235,6 +1255,7 @@ async fn set_monthly_spending_rejects_all_invalid_inputs_with_clear_messages() {
                 categories: vec![MonthlySpendingCategoryArg {
                     category: "Food".to_string(),
                     amount: "12.1234567".to_string(),
+                    is_exceptional: None,
                 }],
             },
             "amount must match a signed 6-decimal value",
@@ -1262,4 +1283,180 @@ async fn set_monthly_spending_rejects_all_invalid_inputs_with_clear_messages() {
         "categories": [{"category": "Food", "amount": 12.34}]
     }"#;
     assert!(serde_json::from_str::<SetMonthlySpendingArgs>(float_json).is_err());
+}
+
+#[tokio::test]
+async fn set_monthly_spending_supports_optional_exceptional_flag_and_reads_it_back() {
+    let pool = test_pool().await;
+    let server = PortfolioServer::new(pool);
+
+    // Senders that omit is_exceptional keep working as ordinary.
+    let legacy_json = r#"{
+        "month": "2026-02",
+        "currency": "EUR",
+        "is_complete": true,
+        "categories": [
+            {"category": "Housing", "amount": "1500"},
+            {"category": "Taxes", "amount": "1200", "is_exceptional": true},
+            {"category": "Groceries", "amount": "500", "is_exceptional": false}
+        ]
+    }"#;
+    let args: SetMonthlySpendingArgs = serde_json::from_str(legacy_json).unwrap();
+    let res = server.set_monthly_spending(Parameters(args)).await;
+    assert!(!res.is_error.unwrap_or(false), "{}", text_of(&res));
+
+    let listed = server
+        .list_monthly_spending(Parameters(ListMonthlySpendingArgs { limit: None }))
+        .await;
+    let listed_text = text_of(&listed);
+    assert!(
+        listed_text.contains("- Taxes: 1200.000000 EUR [exceptional]"),
+        "{listed_text}"
+    );
+    assert!(
+        listed_text.contains("- Housing: 1500.000000 EUR\n")
+            || listed_text.ends_with("- Housing: 1500.000000 EUR"),
+        "{listed_text}"
+    );
+    assert!(!listed_text.contains("Housing: 1500.000000 EUR [exceptional]"));
+
+    let resource = server
+        .read_resource_by_uri("portfolio://spending")
+        .await
+        .unwrap();
+    let ResourceContents::TextResourceContents { text, .. } = &resource.contents[0] else {
+        panic!("expected text contents");
+    };
+    let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
+    let cats = parsed["months"][0]["categories"].as_array().unwrap();
+    assert_eq!(cats[0]["category"], "Housing");
+    assert_eq!(cats[0]["is_exceptional"], false);
+    assert_eq!(cats[1]["category"], "Taxes");
+    assert_eq!(cats[1]["is_exceptional"], true);
+    assert_eq!(cats[2]["category"], "Groceries");
+    assert_eq!(cats[2]["is_exceptional"], false);
+}
+
+#[tokio::test]
+async fn cash_runway_tool_and_resource_return_exact_decimal_results() {
+    let pool = test_pool().await;
+    let server = PortfolioServer::new(pool.clone());
+
+    let account_id = seed_account(&pool, "Main Bank").await;
+    server
+        .create_cash_movement(Parameters(CreateCashMovementArgs {
+            account_id,
+            currency: "EUR".to_string(),
+            amount: "60000".to_string(),
+            date: "2025-01-01".to_string(),
+            notes: None,
+        }))
+        .await;
+
+    // Empty spending -> no_spending_data
+    let empty_res = server
+        .read_resource_by_uri("portfolio://cash-runway")
+        .await
+        .unwrap();
+    let ResourceContents::TextResourceContents { text, .. } = &empty_res.contents[0] else {
+        panic!("expected text contents");
+    };
+    let empty_json: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(empty_json["status"], "no_spending_data");
+    assert_eq!(empty_json["cash_amount"], "60000");
+    assert!(empty_json["all_spending"].is_null());
+
+    // Populate the 3 complete months strictly before current UTC month (matching story example).
+    let m3 = crate::SpendingMonth::current_utc().previous().unwrap();
+    let m2 = m3.previous().unwrap();
+    let m1 = m2.previous().unwrap();
+
+    for (m, cats) in [
+        (
+            m1.as_str(),
+            vec![MonthlySpendingCategoryArg {
+                category: "Living".to_string(),
+                amount: "2000".to_string(),
+                is_exceptional: None,
+            }],
+        ),
+        (
+            m2.as_str(),
+            vec![MonthlySpendingCategoryArg {
+                category: "Living".to_string(),
+                amount: "3000".to_string(),
+                is_exceptional: None,
+            }],
+        ),
+        (
+            m3.as_str(),
+            vec![
+                MonthlySpendingCategoryArg {
+                    category: "Living".to_string(),
+                    amount: "2500".to_string(),
+                    is_exceptional: Some(false),
+                },
+                MonthlySpendingCategoryArg {
+                    category: "Taxes".to_string(),
+                    amount: "1500".to_string(),
+                    is_exceptional: Some(true),
+                },
+            ],
+        ),
+    ] {
+        let r = server
+            .set_monthly_spending(Parameters(SetMonthlySpendingArgs {
+                month: m.to_string(),
+                currency: "EUR".to_string(),
+                is_complete: true,
+                categories: cats,
+            }))
+            .await;
+        assert!(!r.is_error.unwrap_or(false), "{}", text_of(&r));
+    }
+
+    let resource = server
+        .read_resource_by_uri("portfolio://cash-runway")
+        .await
+        .unwrap();
+    let ResourceContents::TextResourceContents {
+        text, mime_type, ..
+    } = &resource.contents[0]
+    else {
+        panic!("expected text contents");
+    };
+    assert_eq!(mime_type.as_deref(), Some(RESOURCE_MIME_TYPE));
+    let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(parsed["status"], "ok");
+    assert_eq!(parsed["display_currency"], "EUR");
+    assert_eq!(parsed["cash_amount"], "60000");
+    assert_eq!(
+        parsed["months_used"],
+        serde_json::json!([m1.as_str(), m2.as_str(), m3.as_str()])
+    );
+    assert_eq!(parsed["is_stale"], false);
+    assert_eq!(parsed["all_spending"]["average_monthly_spending"], "3000");
+    assert_eq!(parsed["all_spending"]["runway_months"], 20);
+    assert_eq!(parsed["all_spending"]["runway_years"], 1);
+    assert_eq!(parsed["all_spending"]["runway_remaining_months"], 8);
+    assert_eq!(parsed["all_spending"]["exact_months"], "20");
+    assert_eq!(parsed["all_spending"]["duration"], "1 year 8 months");
+    assert_eq!(
+        parsed["without_exceptional"]["average_monthly_spending"],
+        "2500"
+    );
+    assert_eq!(parsed["without_exceptional"]["runway_months"], 24);
+    assert_eq!(parsed["without_exceptional"]["runway_years"], 2);
+    assert_eq!(parsed["without_exceptional"]["runway_remaining_months"], 0);
+    assert_eq!(parsed["without_exceptional"]["exact_months"], "24");
+    assert_eq!(parsed["without_exceptional"]["duration"], "2 years");
+
+    let tool_res = server.get_cash_runway().await;
+    assert!(!tool_res.is_error.unwrap_or(false));
+    let tool_text = text_of(&tool_res);
+    assert!(tool_text.contains("60000.000000 EUR"), "{tool_text}");
+    assert!(tool_text.contains("1 year 8 months"), "{tool_text}");
+    assert!(tool_text.contains("3000.000000 EUR"), "{tool_text}");
+    assert!(tool_text.contains("2 years"), "{tool_text}");
+    assert!(tool_text.contains("2500.000000 EUR"), "{tool_text}");
 }

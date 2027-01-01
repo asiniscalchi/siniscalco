@@ -71,10 +71,15 @@ free-text macro category (never individual bank movements or merchants):
 
 - `set_monthly_spending`: atomically sets or replaces one month (`YYYY-MM`) with
   a currency (`EUR`, `USD`, `GBP`, or `CHF`), coverage flag (`is_complete`), and
-  a non-empty list of `{ category, amount }` exact decimal strings (negative
-  amounts allowed for net refunds).
+  a non-empty list of `{ category, amount, is_exceptional? }` exact decimal
+  strings (negative amounts allowed for net refunds; `is_exceptional` is optional
+  and defaults to `false`).
 - `list_monthly_spending` and the `portfolio://spending` JSON resource: read back
-  stored months with categories, totals, and coverage.
+  stored months with categories, exceptional flags, totals, and coverage.
+- `get_cash_runway` and the `portfolio://cash-runway` JSON resource: return how
+  long total cash across all accounts lasts at the average of the last 3 complete
+  past calendar months, both including all spending and excluding exceptional
+  categories, with exact decimals.
 
 Stored spending is informational only and never modifies accounts, cash balances,
 transactions, portfolio value, gains, or history snapshots.
