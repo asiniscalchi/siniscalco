@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -7,7 +8,12 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApolloClient, HttpLink, InMemoryCache } from "@apollo/client";
+import {
+  ApolloClient,
+  HttpLink,
+  InMemoryCache,
+  NetworkStatus,
+} from "@apollo/client";
 import { ApolloProvider } from "@apollo/client/react";
 
 import { UiStateProvider } from "@/lib/ui-state-provider";
@@ -19,8 +25,9 @@ function createTestClient() {
 }
 
 function renderPortfolioPage() {
-  return render(
-    <ApolloProvider client={createTestClient()}>
+  const client = createTestClient();
+  const result = render(
+    <ApolloProvider client={client}>
       <UiStateProvider>
         <MemoryRouter>
           <PortfolioPage />
@@ -28,6 +35,7 @@ function renderPortfolioPage() {
       </UiStateProvider>
     </ApolloProvider>,
   );
+  return { ...result, client };
 }
 
 const defaultFxRates = {
@@ -705,9 +713,22 @@ describe("PortfolioPage", () => {
       throw new Error(`Unhandled GQL query: ${query}`);
     });
 
-    renderPortfolioPage();
+    const { client } = renderPortfolioPage();
 
     expect((await screen.findAllByText("€500.00")).length).toBeGreaterThan(0);
+    await waitFor(() => {
+      const query = [...client.getObservableQueries("active")].find(
+        (q) => q.queryName === "MonthlySpending",
+      );
+      expect(query).toBeDefined();
+      const result = query!.getCurrentResult();
+      expect(result.loading).toBe(false);
+      expect(result.networkStatus).toBe(NetworkStatus.error);
+      expect(result.error).toBeDefined();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     expect(screen.getByText("Allocation")).toBeTruthy();
     expect(screen.queryByText("Monthly spending")).toBeNull();
   });

@@ -1,6 +1,11 @@
-import { ApolloClient, HttpLink, InMemoryCache } from "@apollo/client";
+import {
+  ApolloClient,
+  HttpLink,
+  InMemoryCache,
+  NetworkStatus,
+} from "@apollo/client";
 import { ApolloProvider } from "@apollo/client/react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UiStateProvider } from "@/lib/ui-state-provider";
@@ -39,13 +44,27 @@ function mockSpending(months: unknown[]) {
 }
 
 function renderCard() {
-  return render(
-    <ApolloProvider client={createTestClient()}>
+  const client = createTestClient();
+  const result = render(
+    <ApolloProvider client={client}>
       <UiStateProvider>
         <MonthlySpendingCard />
       </UiStateProvider>
     </ApolloProvider>,
   );
+  return { ...result, client };
+}
+
+function getMonthlySpendingQuery(client: ApolloClient) {
+  return [...client.getObservableQueries("active")].find(
+    (q) => q.queryName === "MonthlySpending",
+  );
+}
+
+async function flushReactUpdates() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 }
 
 describe("MonthlySpendingCard", () => {
@@ -66,11 +85,18 @@ describe("MonthlySpendingCard", () => {
   it("renders nothing when no spending data is stored", async () => {
     mockSpending([]);
 
-    renderCard();
+    const { client } = renderCard();
 
     await waitFor(() => {
-      expect(fetch).toHaveBeenCalled();
+      const query = getMonthlySpendingQuery(client);
+      expect(query).toBeDefined();
+      const result = query!.getCurrentResult();
+      expect(result.loading).toBe(false);
+      expect(result.networkStatus).toBe(NetworkStatus.ready);
+      expect(result.data).toEqual({ monthlySpending: [] });
     });
+    await flushReactUpdates();
+
     expect(screen.queryByTestId("monthly-spending-card")).toBeNull();
     expect(screen.queryByText("Monthly spending")).toBeNull();
   });
@@ -78,12 +104,75 @@ describe("MonthlySpendingCard", () => {
   it("renders nothing when loading monthly spending fails", async () => {
     vi.mocked(fetch).mockRejectedValue(new Error("network failure"));
 
-    renderCard();
+    const { client } = renderCard();
 
     await waitFor(() => {
-      expect(fetch).toHaveBeenCalled();
+      const query = getMonthlySpendingQuery(client);
+      expect(query).toBeDefined();
+      const result = query!.getCurrentResult();
+      expect(result.loading).toBe(false);
+      expect(result.networkStatus).toBe(NetworkStatus.error);
+      expect(result.error).toBeDefined();
     });
+    await flushReactUpdates();
+
     expect(screen.queryByTestId("monthly-spending-card")).toBeNull();
+  });
+
+  it("keeps showing the card when a refetch fails after data is already shown", async () => {
+    let shouldFail = false;
+    vi.mocked(fetch).mockImplementation((_input, init) => {
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as { query: string })
+        : null;
+      const query = body?.query ?? "";
+
+      if (query.includes("monthlySpending")) {
+        if (shouldFail) {
+          return Promise.reject(new Error("refetch network failure"));
+        }
+        return gqlResponse({
+          monthlySpending: [
+            {
+              month: "2026-05",
+              currency: "EUR",
+              isComplete: true,
+              total: "950.000000",
+              categories: [
+                { category: "Housing", amount: "650.000000" },
+                { category: "Groceries", amount: "300.000000" },
+              ],
+            },
+          ],
+        });
+      }
+
+      return Promise.reject(new Error(`Unhandled GQL query: ${query}`));
+    });
+
+    const { client } = renderCard();
+
+    expect(await screen.findByText("Monthly spending")).toBeTruthy();
+    expect(screen.getByText("€950.00")).toBeTruthy();
+    expect(screen.getByText("€650.00")).toBeTruthy();
+
+    shouldFail = true;
+    const query = getMonthlySpendingQuery(client);
+    expect(query).toBeDefined();
+    await expect(query!.refetch()).rejects.toThrow("refetch network failure");
+
+    await waitFor(() => {
+      const result = query!.getCurrentResult();
+      expect(result.loading).toBe(false);
+      expect(result.networkStatus).toBe(NetworkStatus.error);
+      expect(result.error).toBeDefined();
+    });
+    await flushReactUpdates();
+
+    expect(screen.getByTestId("monthly-spending-card")).toBeTruthy();
+    expect(screen.getByText("Monthly spending")).toBeTruthy();
+    expect(screen.getByText("€950.00")).toBeTruthy();
+    expect(screen.getByText("€650.00")).toBeTruthy();
   });
 
   it("shows up to 6 months with readable totals, exact category amounts, and consistent colours", async () => {
