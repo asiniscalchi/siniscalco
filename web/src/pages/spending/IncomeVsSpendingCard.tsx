@@ -63,7 +63,8 @@ interface TickRenderProps {
 }
 
 const CHART_HEIGHT = 212;
-const BAR_GAP = 4;
+const BAR_GAP = 2;
+const BAR_CATEGORY_GAP = "14%";
 const MAX_BAR_SIZE = 36;
 const LABEL_FONT_SIZE = 10;
 const MIN_LABEL_FONT_SIZE = 7.5;
@@ -787,7 +788,7 @@ export function IncomeVsSpendingCard({
           >
             <BarChart
               accessibilityLayer={false}
-              barCategoryGap="10%"
+              barCategoryGap={BAR_CATEGORY_GAP}
               barGap={BAR_GAP}
               data={chartData}
               margin={{ top: 22, right: 6, left: 6, bottom: 0 }}
