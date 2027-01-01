@@ -59,8 +59,10 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
   const menuId = useId();
   const navRef = useRef<HTMLElement | null>(null);
   const measureRef = useRef<HTMLDivElement | null>(null);
+  const inlineListRef = useRef<HTMLDivElement | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const pendingInlineFocusRef = useRef(false);
 
   const [isCompact, setIsCompact] = useState<boolean | null>(null);
   const [isMenuOpenState, setIsMenuOpenState] = useState(false);
@@ -76,6 +78,8 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
     if (isMenuOpenState) {
       setIsMenuOpenState(false);
     }
+  } else if (isCompact === false && isMenuOpenState) {
+    setIsMenuOpenState(false);
   }
 
   const isMenuOpen = isCompact === true && isMenuOpenState;
@@ -93,20 +97,30 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
 
     let cancelled = false;
 
-    const updateLayout = () => {
-      if (cancelled) return;
-      const nextCompact = shouldUseCompactNav(navElement, measureElement);
-      setIsCompact(nextCompact);
-      if (!nextCompact) {
-        setIsMenuOpenState(false);
+    const updatePendingInlineFocus = (nextCompact: boolean) => {
+      if (nextCompact) {
+        pendingInlineFocusRef.current = false;
+      } else if (
+        isTargetInsideElements(
+          document.activeElement,
+          menuButtonRef.current,
+          menuRef.current,
+        )
+      ) {
+        pendingInlineFocusRef.current = true;
       }
     };
 
+    const updateLayout = () => {
+      if (cancelled) return;
+      const nextCompact = shouldUseCompactNav(navElement, measureElement);
+      updatePendingInlineFocus(nextCompact);
+      setIsCompact(nextCompact);
+    };
+
     const initialCompact = shouldUseCompactNav(navElement, measureElement);
+    updatePendingInlineFocus(initialCompact);
     setIsCompact(initialCompact);
-    if (!initialCompact) {
-      setIsMenuOpenState(false);
-    }
 
     const resizeObserver =
       typeof ResizeObserver !== "undefined"
@@ -126,6 +140,17 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
       window.removeEventListener("orientationchange", updateLayout);
     };
   }, [items]);
+
+  useLayoutEffect(() => {
+    if (isCompact !== false || !pendingInlineFocusRef.current) return;
+    pendingInlineFocusRef.current = false;
+    const inlineList = inlineListRef.current;
+    if (!inlineList) return;
+    const targetLink =
+      inlineList.querySelector<HTMLAnchorElement>('a[aria-current="page"]') ??
+      inlineList.querySelector<HTMLAnchorElement>("a");
+    targetLink?.focus();
+  }, [isCompact]);
 
   useEffect(() => {
     if (!isMenuOpen) return;
@@ -162,8 +187,15 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
     setIsMenuOpenState((open) => !open);
   }
 
-  function handleCloseMenu() {
+  function handleMenuItemClick() {
+    const shouldRestoreFocus = isTargetInsideElements(
+      document.activeElement,
+      menuRef.current,
+    );
     setIsMenuOpenState(false);
+    if (shouldRestoreFocus) {
+      menuButtonRef.current?.focus();
+    }
   }
 
   function handleNavBlur(event: FocusEvent<HTMLElement>) {
@@ -215,6 +247,7 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
             "flex flex-nowrap items-center",
             INLINE_NAV_LIST_GAP_CLASS,
           )}
+          ref={inlineListRef}
         >
           {items.map((item) => (
             <NavLink
@@ -280,7 +313,7 @@ export function PrimaryNav({ items, className }: PrimaryNavProps) {
                         : "font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                     )
                   }
-                  onClick={handleCloseMenu}
+                  onClick={handleMenuItemClick}
                   to={item.to}
                 >
                   {({ isActive }) => (
