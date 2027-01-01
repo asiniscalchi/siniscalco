@@ -20,6 +20,7 @@ import { MARKET_DATA_POLL_INTERVAL } from "@/lib/apollo";
 
 const primaryNavItems = [
   { label: "Portfolio", to: "/portfolio" },
+  { label: "Spending", to: "/spending" },
   { label: "Activity", to: "/activity" },
   { label: "Assets", to: "/assets" },
   { label: "Accounts", to: "/accounts" },
@@ -241,7 +242,15 @@ export function AppShell() {
 
   function handleManualRefresh() {
     void apolloClient.refetchQueries({
-      include: ["Assets", "Portfolio", "FxRates", "Todos", "TodosNav"],
+      include: [
+        "Assets",
+        "Portfolio",
+        "FxRates",
+        "Todos",
+        "TodosNav",
+        "CashRunway",
+        "MonthlySpending",
+      ],
     });
     setRingKey((k) => k + 1);
   }
@@ -286,21 +295,21 @@ export function AppShell() {
     <>
       <div className="min-h-svh bg-muted/30">
         <header className="sticky top-0 z-50 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-          <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:gap-6 sm:px-6 sm:py-4">
+          <div className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-4 py-3 sm:px-6 md:flex-row md:items-center md:justify-between md:gap-6 md:py-4">
             <nav
               aria-label="Primary"
-              className="scrollbar-hide flex-1 overflow-x-auto"
+              className="order-2 w-full md:order-1 md:flex-1"
             >
-              <div className="flex items-center gap-4 sm:gap-6">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5 md:gap-6">
                 {primaryNavItems.map((item) => (
                   <NavLink
                     key={item.to}
                     className={({ isActive }) =>
                       cn(
-                        "inline-flex items-center whitespace-nowrap border-b-2 px-1 py-1 text-sm font-medium transition-colors",
+                        "inline-flex items-center whitespace-nowrap border-b-2 px-0.5 py-1 text-sm font-medium transition-colors sm:px-1",
                         isActive
                           ? "border-foreground text-foreground"
-                        : "border-transparent text-muted-foreground hover:text-foreground",
+                          : "border-transparent text-muted-foreground hover:text-foreground",
                       )
                     }
                     to={item.to}
@@ -311,7 +320,7 @@ export function AppShell() {
               </div>
             </nav>
 
-            <div className="flex shrink-0 flex-col items-end gap-1">
+            <div className="order-1 flex shrink-0 flex-col items-end gap-1 md:order-2">
               <div className="flex items-center gap-2 sm:gap-3">
                 <NavLink
                   aria-label="Todos"
