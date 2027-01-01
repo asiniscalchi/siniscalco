@@ -306,4 +306,61 @@ mod tests {
             "unexpected error: {err}"
         );
     }
+
+    #[tokio::test]
+    async fn upgrades_existing_monthly_spending_to_exceptional_migration() {
+        let pool = uninitialized_test_pool().await;
+
+        let prior_migrations: Vec<_> = MIGRATOR
+            .iter()
+            .filter(|migration| migration.version < 11)
+            .cloned()
+            .collect();
+        let prior_migrator = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Owned(prior_migrations),
+            ignore_missing: false,
+            locking: true,
+            no_tx: false,
+        };
+        prior_migrator
+            .run(&pool)
+            .await
+            .expect("prior migrations should apply");
+
+        sqlx::query(
+            "INSERT INTO monthly_spending (month, currency_code, is_complete) VALUES ('2026-01', 'EUR', 1)",
+        )
+        .execute(&pool)
+        .await
+        .expect("pre-upgrade monthly_spending insert should succeed");
+        sqlx::query(
+            "INSERT INTO monthly_spending_categories (month, category, amount) VALUES ('2026-01', 'Housing', 1000000000)",
+        )
+        .execute(&pool)
+        .await
+        .expect("pre-upgrade monthly_spending_categories insert should succeed");
+
+        init_db(&pool)
+            .await
+            .expect("upgrade migration should succeed");
+
+        let is_exceptional: i64 = sqlx::query_scalar(
+            "SELECT is_exceptional FROM monthly_spending_categories WHERE month = '2026-01' AND category = 'Housing'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("existing category should default is_exceptional to 0");
+        assert_eq!(is_exceptional, 0);
+
+        let err = sqlx::query(
+            "INSERT INTO monthly_spending_categories (month, category, amount, is_exceptional) VALUES ('2026-01', 'Bad', 1000000, 2)",
+        )
+        .execute(&pool)
+        .await
+        .expect_err("invalid is_exceptional value must be rejected");
+        assert!(
+            err.to_string().contains("CHECK constraint failed"),
+            "unexpected error: {err}"
+        );
+    }
 }

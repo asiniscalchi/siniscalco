@@ -3692,6 +3692,7 @@ async fn graphql_monthly_spending_returns_recent_months_with_exact_decimals_and_
                     .map(|(category, amount)| crate::MonthlySpendingCategoryInput {
                         category: category.to_string(),
                         amount: amt(amount),
+                        is_exceptional: false,
                     })
                     .collect(),
             },

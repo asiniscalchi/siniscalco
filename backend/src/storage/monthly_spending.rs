@@ -46,6 +46,7 @@ pub async fn set_monthly_spending(
         normalized.push(MonthlySpendingCategoryRecord {
             category: name.to_string(),
             amount: item.amount,
+            is_exceptional: item.is_exceptional,
         });
     }
 
@@ -81,13 +82,14 @@ pub async fn set_monthly_spending(
     for item in &normalized {
         sqlx::query(
             r#"
-            INSERT INTO monthly_spending_categories (month, category, amount)
-            VALUES (?, ?, ?)
+            INSERT INTO monthly_spending_categories (month, category, amount, is_exceptional)
+            VALUES (?, ?, ?, ?)
             "#,
         )
         .bind(input.month.as_str())
         .bind(&item.category)
         .bind(item.amount.as_scaled_i64())
+        .bind(i64::from(item.is_exceptional))
         .execute(tx.connection())
         .await?;
     }
@@ -136,7 +138,8 @@ pub async fn list_monthly_spending(
                     m.is_complete,
                     m.updated_at,
                     c.category,
-                    c.amount
+                    c.amount,
+                    c.is_exceptional
                 FROM selected_months m
                 LEFT JOIN monthly_spending_categories c ON c.month = m.month
                 ORDER BY m.month DESC, c.amount DESC, c.category ASC
@@ -155,7 +158,8 @@ pub async fn list_monthly_spending(
                     m.is_complete,
                     m.updated_at,
                     c.category,
-                    c.amount
+                    c.amount,
+                    c.is_exceptional
                 FROM monthly_spending m
                 LEFT JOIN monthly_spending_categories c ON c.month = m.month
                 ORDER BY m.month DESC, c.amount DESC, c.category ASC
@@ -190,9 +194,10 @@ pub async fn list_monthly_spending(
             });
         }
 
-        if let (Some(category), Some(amount_scaled)) = (
+        if let (Some(category), Some(amount_scaled), Some(is_exceptional)) = (
             row.get::<Option<String>, _>("category"),
             row.get::<Option<i64>, _>("amount"),
+            row.get::<Option<i64>, _>("is_exceptional"),
         ) {
             let current = result
                 .last_mut()
@@ -200,6 +205,7 @@ pub async fn list_monthly_spending(
             current.categories.push(MonthlySpendingCategoryRecord {
                 category,
                 amount: Amount::from_scaled_i64(amount_scaled),
+                is_exceptional: is_exceptional == 1,
             });
         }
     }
@@ -255,6 +261,15 @@ mod tests {
         MonthlySpendingCategoryInput {
             category: category.to_string(),
             amount: amt(amount),
+            is_exceptional: false,
+        }
+    }
+
+    fn exceptional_cat(category: &str, amount: &str) -> MonthlySpendingCategoryInput {
+        MonthlySpendingCategoryInput {
+            category: category.to_string(),
+            amount: amt(amount),
+            is_exceptional: true,
         }
     }
 
@@ -291,10 +306,12 @@ mod tests {
                 MonthlySpendingCategoryRecord {
                     category: "Housing".to_string(),
                     amount: amt("950.00"),
+                    is_exceptional: false,
                 },
                 MonthlySpendingCategoryRecord {
                     category: "Groceries".to_string(),
                     amount: amt("320.45"),
+                    is_exceptional: false,
                 },
             ]
         );
@@ -381,10 +398,12 @@ mod tests {
                 MonthlySpendingCategoryRecord {
                     category: "Housing".to_string(),
                     amount: amt("920"),
+                    is_exceptional: false,
                 },
                 MonthlySpendingCategoryRecord {
                     category: "Health".to_string(),
                     amount: amt("80"),
+                    is_exceptional: false,
                 },
             ]
         );
@@ -622,15 +641,18 @@ mod tests {
             MonthlySpendingCategoryRecord {
                 category: "Housing".to_string(),
                 amount: amt("100.00"),
+                is_exceptional: false,
             },
             MonthlySpendingCategoryRecord {
                 category: "Food".to_string(),
                 amount: amt("50.00"),
+                is_exceptional: false,
             },
         ];
         let expected_b = vec![MonthlySpendingCategoryRecord {
             category: "Travel".to_string(),
             amount: amt("300.00"),
+            is_exceptional: false,
         }];
 
         let mut reads = 0usize;
@@ -894,5 +916,72 @@ mod tests {
         assert_eq!(updated.currency, Currency::Usd);
         assert!(!updated.is_complete);
         assert_eq!(updated.total, amt("100.00"));
+    }
+
+    #[tokio::test]
+    async fn persists_and_reads_back_exceptional_category_flag() {
+        let pool = test_pool().await;
+
+        let saved = set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-03"),
+                currency: Currency::Eur,
+                is_complete: true,
+                categories: vec![
+                    cat("Housing", "1500.00"),
+                    exceptional_cat("Taxes", "1200.00"),
+                    exceptional_cat("Travel", "300.00"),
+                ],
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            saved.categories,
+            vec![
+                MonthlySpendingCategoryRecord {
+                    category: "Housing".to_string(),
+                    amount: amt("1500.00"),
+                    is_exceptional: false,
+                },
+                MonthlySpendingCategoryRecord {
+                    category: "Taxes".to_string(),
+                    amount: amt("1200.00"),
+                    is_exceptional: true,
+                },
+                MonthlySpendingCategoryRecord {
+                    category: "Travel".to_string(),
+                    amount: amt("300.00"),
+                    is_exceptional: true,
+                },
+            ]
+        );
+
+        let listed = list_monthly_spending(&pool, None).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].categories, saved.categories);
+
+        // Replacing the month updates the exceptional flag.
+        let replaced = set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2026-03"),
+                currency: Currency::Eur,
+                is_complete: true,
+                categories: vec![
+                    cat("Taxes", "1200.00"),
+                    exceptional_cat("Housing", "1500.00"),
+                ],
+            },
+        )
+        .await
+        .unwrap();
+        assert!(replaced.categories[0].is_exceptional);
+        assert!(!replaced.categories[1].is_exceptional);
+
+        let listed_after = list_monthly_spending(&pool, None).await.unwrap();
+        assert_eq!(listed_after[0].categories, replaced.categories);
     }
 }
