@@ -766,6 +766,15 @@ export function IncomeVsSpendingCard({
           ) : null}
         </div>
 
+        {!model.average && model.averageUnavailableReason ? (
+          <p
+            className="text-xs text-muted-foreground"
+            data-testid="cash-flow-average-unavailable"
+          >
+            {model.averageUnavailableReason}
+          </p>
+        ) : null}
+
         <div
           className="min-w-0 w-full overflow-hidden [&_*:not([role='button'])]:outline-none"
           data-hidden={hideValues ? "true" : "false"}

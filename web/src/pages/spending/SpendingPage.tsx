@@ -109,15 +109,20 @@ function SpendingErrorCard({
 function CashFlowSection({
   incomeMonths,
   spendingMonths,
+  runway,
   spendingUnavailable,
 }: {
   incomeMonths: MonthlyIncomeQuery["monthlyIncome"];
   spendingMonths: MonthlySpendingQuery["monthlySpending"];
+  runway: CashRunwayQuery["cashRunway"] | undefined;
   spendingUnavailable: boolean;
 }) {
   const model = useMemo(
-    () => buildCashFlowModel(incomeMonths, spendingMonths),
-    [incomeMonths, spendingMonths],
+    () =>
+      buildCashFlowModel(incomeMonths, spendingMonths, runway, undefined, {
+        spendingUnavailable,
+      }),
+    [incomeMonths, spendingMonths, runway, spendingUnavailable],
   );
 
   return (
@@ -331,6 +336,7 @@ export function SpendingPage() {
       {hasIncomeData && !isSpendingInitialLoading ? (
         <CashFlowSection
           incomeMonths={incomeMonths!}
+          runway={runway}
           spendingMonths={spendingMonths ?? []}
           spendingUnavailable={isSpendingInitialError}
         />

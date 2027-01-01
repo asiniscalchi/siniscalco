@@ -15,10 +15,33 @@ import {
 } from "./cash-flow-model";
 import { IncomeEmptyCard, IncomeVsSpendingCard } from "./IncomeVsSpendingCard";
 import {
+  type CashRunwayData,
   formatExactAmount,
   parseExactAmount,
   type SpendingMonthData,
 } from "./spending-model";
+
+function makeRunway(
+  monthsUsed: string[],
+  overrides: Partial<CashRunwayData> = {},
+): CashRunwayData {
+  return {
+    status: "OK",
+    displayCurrency: "EUR",
+    cashAmount: "48000.000000",
+    monthsUsed,
+    isStale: false,
+    allSpending: {
+      averageMonthlySpending: "2000.000000",
+      runwayMonths: 24,
+      runwayYears: 2,
+      runwayRemainingMonths: 0,
+      exactMonths: "24.000000",
+    },
+    withoutExceptional: null,
+    ...overrides,
+  };
+}
 
 function makeIncome(
   month: string,
@@ -56,12 +79,31 @@ function makeSpending(
 function renderCard(
   income: IncomeMonthData[],
   spending: SpendingMonthData[],
-  options: { currentMonth?: string; spendingUnavailable?: boolean } = {},
+  options: {
+    currentMonth?: string;
+    runway?: CashRunwayData | null;
+    spendingUnavailable?: boolean;
+  } = {},
 ) {
+  const currentMonth = options.currentMonth ?? "2026-06";
+  const defaultRunwayMonths = spending
+    .filter((m) => m.isComplete && m.month < currentMonth)
+    .map((m) => m.month)
+    .sort((a, b) => a.localeCompare(b))
+    .slice(-3);
+  const runway =
+    options.runway === null
+      ? undefined
+      : (options.runway ??
+        (defaultRunwayMonths.length > 0
+          ? makeRunway(defaultRunwayMonths)
+          : makeRunway([], { status: "NO_USABLE_MONTHS", allSpending: null })));
   const model = buildCashFlowModel(
     income,
     spending,
-    options.currentMonth ?? "2026-06",
+    runway,
+    currentMonth,
+    { spendingUnavailable: options.spendingUnavailable },
   );
   return render(
     <UiStateProvider>
@@ -279,7 +321,10 @@ describe("IncomeVsSpendingCard", () => {
       makeSpending("2026-05", "800.000000", { isComplete: true }),
     ];
 
-    renderCard(income, spending, { currentMonth: "2026-06" });
+    renderCard(income, spending, {
+      currentMonth: "2026-06",
+      runway: makeRunway(["2026-01", "2026-02"]),
+    });
 
     // Average includes ONLY Jan and Feb (complete & paired, including zero-income Jan)
     expect(screen.getByTestId("cash-flow-average-months").textContent).toBe(
@@ -559,5 +604,43 @@ describe("IncomeVsSpendingCard", () => {
     expect(wrapper?.tagName.toLowerCase()).toBe("div");
     expect(wrapper?.classList.contains("sr-only")).toBe(true);
     expect(within(table).getByText("Jan 2026")).toBeTruthy();
+  });
+
+  it("omits average, says in one line what is missing, and opens on the newest month when runway income is missing or runway is unavailable", () => {
+    const income = [
+      makeIncome("2026-02", [{ source: "Benefit", amount: "1200.000000" }]),
+      makeIncome("2026-03", [{ source: "Benefit", amount: "1200.000000" }]),
+    ];
+    const spending = [
+      makeSpending("2026-01", "2000.000000"),
+      makeSpending("2026-02", "2000.000000"),
+      makeSpending("2026-03", "2000.000000"),
+    ];
+
+    const { unmount } = renderCard(income, spending, {
+      runway: makeRunway(["2026-01", "2026-02", "2026-03"]),
+    });
+
+    expect(screen.queryByTestId("cash-flow-average-button")).toBeNull();
+    const reason = screen.getByTestId("cash-flow-average-unavailable");
+    expect(reason.textContent).toContain("Jan 2026");
+    expect(reason.textContent).toMatch(/income/i);
+    expect(screen.getByTestId("cash-flow-detail-title").textContent).toBe(
+      "Mar 2026",
+    );
+    expect(
+      screen.getByTestId("cash-flow-column-2026-03").getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    unmount();
+
+    renderCard(income, spending, { runway: null });
+    expect(screen.queryByTestId("cash-flow-average-button")).toBeNull();
+    expect(
+      screen.getByTestId("cash-flow-average-unavailable").textContent,
+    ).toMatch(/cash runway/i);
+    expect(screen.getByTestId("cash-flow-detail-title").textContent).toBe(
+      "Mar 2026",
+    );
   });
 });
