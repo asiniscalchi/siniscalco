@@ -64,6 +64,21 @@ sqlite3 "$DB_PATH" "VACUUM;"
 in the `backend_data` volume, and the container image does not include `sqlite3`.
 This step is optional and is never run automatically.
 
+## Monthly spending (MCP)
+
+The MCP server (`/mcp`) accepts informational monthly spending totals grouped by
+free-text macro category (never individual bank movements or merchants):
+
+- `set_monthly_spending`: atomically sets or replaces one month (`YYYY-MM`) with
+  a currency (`EUR`, `USD`, `GBP`, or `CHF`), coverage flag (`is_complete`), and
+  a non-empty list of `{ category, amount }` exact decimal strings (negative
+  amounts allowed for net refunds).
+- `list_monthly_spending` and the `portfolio://spending` JSON resource: read back
+  stored months with categories, totals, and coverage.
+
+Stored spending is informational only and never modifies accounts, cash balances,
+transactions, portfolio value, gains, or history snapshots.
+
 ## Frontend backend URL
 
 The frontend always calls the backend under the relative `/api` path.
