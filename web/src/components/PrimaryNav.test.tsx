@@ -604,4 +604,184 @@ describe("PrimaryNav", () => {
     fireEvent.click(button);
     expect(within(nav).getByRole("link", { name: "Reports" })).toBeTruthy();
   });
+
+  it("moves focus to the menu button after choosing an entry (including the already-open page) when focus was in the menu", () => {
+    availableWidth = 180;
+    requiredWidth = 340;
+
+    renderNav(["/accounts/7"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const button = within(nav).getByRole("button", { name: "Navigation menu" });
+    const outsideButton = screen.getByRole("button", {
+      name: "Outside control",
+    });
+
+    // Choosing a different page moves focus to the menu button
+    fireEvent.click(button);
+    const menuId = button.getAttribute("aria-controls")!;
+    const portfolioLink = within(document.getElementById(menuId)!).getByRole(
+      "link",
+      { name: "Portfolio" },
+    );
+    portfolioLink.focus();
+    expect(document.activeElement).toBe(portfolioLink);
+
+    fireEvent.click(portfolioLink);
+    expect(screen.getByTestId("location-pathname").textContent).toBe(
+      "/portfolio",
+    );
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(button);
+
+    // Choosing the already-open page also moves focus to the menu button
+    fireEvent.click(button);
+    const currentPortfolioLink = within(
+      document.getElementById(menuId)!,
+    ).getByRole("link", { name: "Portfolio" });
+    currentPortfolioLink.focus();
+    expect(document.activeElement).toBe(currentPortfolioLink);
+
+    fireEvent.click(currentPortfolioLink);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(button);
+
+    // Do not move focus if it was somewhere else
+    fireEvent.click(button);
+    outsideButton.focus();
+    expect(document.activeElement).toBe(outsideButton);
+
+    const spendingLink = within(document.getElementById(menuId)!).getByRole(
+      "link",
+      { name: "Spending" },
+    );
+    fireEvent.click(spendingLink);
+    expect(screen.getByTestId("location-pathname").textContent).toBe(
+      "/spending",
+    );
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(outsideButton);
+  });
+
+  it("moves focus to the current page entry (or first entry if none) when entries fit again and focus was in the compact nav", () => {
+    availableWidth = 180;
+    requiredWidth = 340;
+
+    // 1. Focus inside open menu on a nested main route (/accounts/7) -> focuses inline Accounts link
+    const first = renderNav(["/accounts/7"]);
+    let nav = screen.getByRole("navigation", { name: "Primary" });
+    let button = within(nav).getByRole("button", { name: "Navigation menu" });
+
+    fireEvent.click(button);
+    const assetsLink = within(
+      document.getElementById(button.getAttribute("aria-controls")!)!,
+    ).getByRole("link", { name: "Assets" });
+    assetsLink.focus();
+    expect(document.activeElement).toBe(assetsLink);
+
+    availableWidth = 500;
+    triggerResize();
+
+    expect(within(nav).queryByRole("button")).toBeNull();
+    expect(document.activeElement).toBe(
+      within(nav).getByRole("link", { name: "Accounts" }),
+    );
+
+    // Resizing further while already inline does not steal focus from another inline link
+    const inlineSpending = within(nav).getByRole("link", { name: "Spending" });
+    inlineSpending.focus();
+    availableWidth = 650;
+    triggerResize();
+    expect(document.activeElement).toBe(inlineSpending);
+
+    first.unmount();
+
+    // 2. Focus on the menu button (open and closed) -> focuses current page inline link
+    availableWidth = 180;
+    const second = renderNav(["/spending"]);
+    nav = screen.getByRole("navigation", { name: "Primary" });
+    button = within(nav).getByRole("button", { name: "Navigation menu" });
+
+    button.focus();
+    fireEvent.click(button);
+    expect(document.activeElement).toBe(button);
+
+    availableWidth = 500;
+    triggerResize();
+    expect(document.activeElement).toBe(
+      within(nav).getByRole("link", { name: "Spending" }),
+    );
+
+    // Shrink back, focus closed menu button, widen again -> focuses current page inline link
+    availableWidth = 180;
+    triggerResize();
+    button = within(nav).getByRole("button", { name: "Navigation menu" });
+    button.focus();
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+
+    availableWidth = 500;
+    triggerResize();
+    expect(document.activeElement).toBe(
+      within(nav).getByRole("link", { name: "Spending" }),
+    );
+
+    second.unmount();
+
+    // 3. On a non-main page (/todos) with no active entry -> focuses the first inline entry
+    availableWidth = 180;
+    const third = renderNav(["/todos"]);
+    nav = screen.getByRole("navigation", { name: "Primary" });
+    button = within(nav).getByRole("button", { name: "Navigation menu" });
+
+    fireEvent.click(button);
+    const activityLink = within(
+      document.getElementById(button.getAttribute("aria-controls")!)!,
+    ).getByRole("link", { name: "Activity" });
+    activityLink.focus();
+
+    availableWidth = 500;
+    triggerResize();
+    expect(document.activeElement).toBe(
+      within(nav).getByRole("link", { name: "Portfolio" }),
+    );
+
+    third.unmount();
+  });
+
+  it("does not move focus when entries fit again if focus was somewhere else", () => {
+    availableWidth = 180;
+    requiredWidth = 340;
+
+    renderNav(["/portfolio"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const button = within(nav).getByRole("button", { name: "Navigation menu" });
+    const outsideButton = screen.getByRole("button", {
+      name: "Outside control",
+    });
+
+    // Open menu while focus is on an outside element, then widen so entries fit
+    fireEvent.click(button);
+    outsideButton.focus();
+    expect(document.activeElement).toBe(outsideButton);
+
+    availableWidth = 500;
+    triggerResize();
+
+    expect(within(nav).queryByRole("button")).toBeNull();
+    expect(document.activeElement).toBe(outsideButton);
+
+    // Shrink back, leave focus on document.body, open menu, widen again -> focus stays on body
+    outsideButton.blur();
+    availableWidth = 180;
+    triggerResize();
+    fireEvent.click(
+      within(nav).getByRole("button", { name: "Navigation menu" }),
+    );
+    expect(document.activeElement).toBe(document.body);
+
+    availableWidth = 500;
+    triggerResize();
+    expect(document.activeElement).toBe(document.body);
+  });
 });
