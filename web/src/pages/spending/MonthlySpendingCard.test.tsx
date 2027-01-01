@@ -43,8 +43,8 @@ describe("MonthlySpendingCard", () => {
         isComplete: true,
         total: "1300.500000",
         categories: [
-          { category: "Housing", amount: "950.000000" },
-          { category: "Groceries", amount: "350.500000" },
+          { category: "Housing", amount: "950.000000", isExceptional: false },
+          { category: "Groceries", amount: "350.500000", isExceptional: false },
         ],
       },
       {
@@ -53,8 +53,8 @@ describe("MonthlySpendingCard", () => {
         isComplete: true,
         total: "1200.000000",
         categories: [
-          { category: "Housing", amount: "900.000000" },
-          { category: "Groceries", amount: "300.000000" },
+          { category: "Housing", amount: "900.000000", isExceptional: false },
+          { category: "Groceries", amount: "300.000000", isExceptional: false },
         ],
       },
       {
@@ -62,35 +62,45 @@ describe("MonthlySpendingCard", () => {
         currency: "EUR",
         isComplete: false,
         total: "500.000000",
-        categories: [{ category: "Dining", amount: "500.000000" }],
+        categories: [
+          { category: "Dining", amount: "500.000000", isExceptional: false },
+        ],
       },
       {
         month: "2026-03",
         currency: "EUR",
         isComplete: true,
         total: "400.000000",
-        categories: [{ category: "Groceries", amount: "400.000000" }],
+        categories: [
+          { category: "Groceries", amount: "400.000000", isExceptional: false },
+        ],
       },
       {
         month: "2026-02",
         currency: "EUR",
         isComplete: true,
         total: "300.000000",
-        categories: [{ category: "Housing", amount: "300.000000" }],
+        categories: [
+          { category: "Housing", amount: "300.000000", isExceptional: false },
+        ],
       },
       {
         month: "2026-01",
         currency: "EUR",
         isComplete: true,
         total: "200.000000",
-        categories: [{ category: "Dining", amount: "200.000000" }],
+        categories: [
+          { category: "Dining", amount: "200.000000", isExceptional: false },
+        ],
       },
       {
         month: "2025-12",
         currency: "EUR",
         isComplete: true,
         total: "100.000000",
-        categories: [{ category: "Dining", amount: "100.000000" }],
+        categories: [
+          { category: "Dining", amount: "100.000000", isExceptional: false },
+        ],
       },
     ]);
 
@@ -133,7 +143,9 @@ describe("MonthlySpendingCard", () => {
         currency: "EUR",
         isComplete: true,
         total: "400.000000",
-        categories: [{ category: "Groceries", amount: "400.000000" }],
+        categories: [
+          { category: "Groceries", amount: "400.000000", isExceptional: false },
+        ],
       },
       {
         // Past month with isComplete=false must be marked partial
@@ -141,7 +153,9 @@ describe("MonthlySpendingCard", () => {
         currency: "EUR",
         isComplete: false,
         total: "600.000000",
-        categories: [{ category: "Groceries", amount: "600.000000" }],
+        categories: [
+          { category: "Groceries", amount: "600.000000", isExceptional: false },
+        ],
       },
       {
         // Past month with isComplete=true must NOT be marked partial
@@ -149,7 +163,9 @@ describe("MonthlySpendingCard", () => {
         currency: "EUR",
         isComplete: true,
         total: "700.000000",
-        categories: [{ category: "Groceries", amount: "700.000000" }],
+        categories: [
+          { category: "Groceries", amount: "700.000000", isExceptional: false },
+        ],
       },
     ]);
 
@@ -166,8 +182,8 @@ describe("MonthlySpendingCard", () => {
         isComplete: true,
         total: "250.000000",
         categories: [
-          { category: "Groceries", amount: "400.000000" },
-          { category: "Travel", amount: "-150.000000" },
+          { category: "Groceries", amount: "400.000000", isExceptional: false },
+          { category: "Travel", amount: "-150.000000", isExceptional: false },
         ],
       },
       {
@@ -175,7 +191,9 @@ describe("MonthlySpendingCard", () => {
         currency: "EUR",
         isComplete: true,
         total: "-80.000000",
-        categories: [{ category: "Travel", amount: "-80.000000" }],
+        categories: [
+          { category: "Travel", amount: "-80.000000", isExceptional: false },
+        ],
       },
     ]);
 
@@ -205,14 +223,18 @@ describe("MonthlySpendingCard", () => {
         currency: "CHF",
         isComplete: true,
         total: "800.000000",
-        categories: [{ category: "Housing", amount: "800.000000" }],
+        categories: [
+          { category: "Housing", amount: "800.000000", isExceptional: false },
+        ],
       },
       {
         month: "2026-04",
         currency: "EUR",
         isComplete: true,
         total: "1000.000000",
-        categories: [{ category: "Housing", amount: "1000.000000" }],
+        categories: [
+          { category: "Housing", amount: "1000.000000", isExceptional: false },
+        ],
       },
     ]);
 
@@ -238,8 +260,8 @@ describe("MonthlySpendingCard", () => {
         isComplete: true,
         total: "950.000000",
         categories: [
-          { category: "Housing", amount: "1000.000000" },
-          { category: "Refunds", amount: "-50.000000" },
+          { category: "Housing", amount: "1000.000000", isExceptional: false },
+          { category: "Refunds", amount: "-50.000000", isExceptional: false },
         ],
       },
     ]);
@@ -263,8 +285,8 @@ describe("MonthlySpendingCard", () => {
         isComplete: true,
         total: "1300.000000",
         categories: [
-          { category: "Housing", amount: "900.000000" },
-          { category: "Food", amount: "400.000000" },
+          { category: "Housing", amount: "900.000000", isExceptional: false },
+          { category: "Food", amount: "400.000000", isExceptional: false },
         ],
       },
       {
@@ -273,8 +295,8 @@ describe("MonthlySpendingCard", () => {
         isComplete: true,
         total: "1200.000000",
         categories: [
-          { category: "HOUSING", amount: "850.000000" },
-          { category: "food", amount: "350.000000" },
+          { category: "HOUSING", amount: "850.000000", isExceptional: false },
+          { category: "food", amount: "350.000000", isExceptional: false },
         ],
       },
     ]);
@@ -341,8 +363,12 @@ describe("MonthlySpendingCard", () => {
         isComplete: true,
         total: "650.000000",
         categories: [
-          { category: longWithSpaces, amount: "400.000000" },
-          { category: longWithoutSpaces, amount: "250.000000" },
+          { category: longWithSpaces, amount: "400.000000", isExceptional: false },
+          {
+            category: longWithoutSpaces,
+            amount: "250.000000",
+            isExceptional: false,
+          },
         ],
       },
     ]);
