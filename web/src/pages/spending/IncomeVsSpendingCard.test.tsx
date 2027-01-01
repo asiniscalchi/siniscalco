@@ -12,6 +12,7 @@ import { ResizeObserverMock } from "@/test/browser-mocks";
 import {
   buildCashFlowModel,
   type IncomeMonthData,
+  type SpendingLoadStatus,
 } from "./cash-flow-model";
 import { IncomeEmptyCard, IncomeVsSpendingCard } from "./IncomeVsSpendingCard";
 import {
@@ -82,7 +83,7 @@ function renderCard(
   options: {
     currentMonth?: string;
     runway?: CashRunwayData | null;
-    spendingUnavailable?: boolean;
+    spendingStatus?: SpendingLoadStatus;
   } = {},
 ) {
   const currentMonth = options.currentMonth ?? "2026-06";
@@ -103,13 +104,13 @@ function renderCard(
     spending,
     runway,
     currentMonth,
-    { spendingUnavailable: options.spendingUnavailable },
+    { spendingStatus: options.spendingStatus },
   );
   return render(
     <UiStateProvider>
       <IncomeVsSpendingCard
         model={model}
-        spendingUnavailable={options.spendingUnavailable}
+        spendingStatus={options.spendingStatus}
       />
     </UiStateProvider>,
   );

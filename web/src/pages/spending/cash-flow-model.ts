@@ -235,15 +235,24 @@ function buildAverageSummary(
   };
 }
 
+export type SpendingLoadStatus = "ready" | "loading" | "unavailable";
+
 function buildAverageForRunwayMonths(
   runway: CashRunwayData | undefined,
   incomeByMonth: Map<string, IncomeMonthData>,
   spendingByMonth: Map<string, SpendingMonthData>,
   pointByMonth: Map<string, CashFlowMonthPoint>,
   currentCalendarMonth: string,
-  spendingUnavailable: boolean,
+  spendingStatus: SpendingLoadStatus,
 ): { average: CashFlowAverageSummary | null; reason: string | null } {
-  if (spendingUnavailable) {
+  if (spendingStatus === "loading") {
+    return {
+      average: null,
+      reason: "Average unavailable: loading monthly spending…",
+    };
+  }
+
+  if (spendingStatus === "unavailable") {
     return {
       average: null,
       reason: "Average unavailable: monthly spending could not be loaded.",
@@ -337,7 +346,7 @@ export function buildCashFlowModel(
   spendingMonths: SpendingMonthData[],
   runway: CashRunwayData | undefined,
   currentCalendarMonth: string = getCurrentCalendarMonth(),
-  options: { spendingUnavailable?: boolean } = {},
+  options: { spendingStatus?: SpendingLoadStatus } = {},
 ): CashFlowModel {
   const incomeByMonth = new Map(incomeMonths.map((m) => [m.month, m]));
   const spendingByMonth = new Map(spendingMonths.map((m) => [m.month, m]));
@@ -518,7 +527,7 @@ export function buildCashFlowModel(
       spendingByMonth,
       pointByMonth,
       currentCalendarMonth,
-      options.spendingUnavailable ?? false,
+      options.spendingStatus ?? "ready",
     );
 
   const defaultSelection: CashFlowSelectionId = average

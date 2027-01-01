@@ -31,6 +31,7 @@ import {
   type CashFlowMonthPoint,
   type CashFlowSelectionId,
   type CashFlowSourceItem,
+  type SpendingLoadStatus,
 } from "./cash-flow-model";
 import {
   DECIMAL_SCALE,
@@ -462,10 +463,10 @@ export function IncomeEmptyCard() {
 
 export function IncomeVsSpendingCard({
   model,
-  spendingUnavailable = false,
+  spendingStatus = "ready",
 }: {
   model: CashFlowModel;
-  spendingUnavailable?: boolean;
+  spendingStatus?: SpendingLoadStatus;
 }) {
   const { hideValues } = useUiState();
   const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
@@ -573,9 +574,11 @@ export function IncomeVsSpendingCard({
       );
     } else {
       parts.push(
-        spendingUnavailable
-          ? "spending could not be loaded"
-          : "spending not loaded",
+        spendingStatus === "loading"
+          ? "spending is loading"
+          : spendingStatus === "unavailable"
+            ? "spending could not be loaded"
+            : "spending not loaded",
       );
     }
     if (item.netRegularOnly && item.netAll) {
@@ -1222,9 +1225,11 @@ export function IncomeVsSpendingCard({
                       className="text-xs font-medium text-muted-foreground"
                       data-testid="cash-flow-missing-spending"
                     >
-                      {spendingUnavailable
-                        ? "Spending could not be loaded"
-                        : "Spending not loaded"}
+                      {spendingStatus === "loading"
+                        ? "Loading spending…"
+                        : spendingStatus === "unavailable"
+                          ? "Spending could not be loaded"
+                          : "Spending not loaded"}
                     </span>
                   )}
                 </div>
@@ -1251,9 +1256,11 @@ export function IncomeVsSpendingCard({
                   </p>
                 ) : (
                   <p className="text-xs text-muted-foreground">
-                    {spendingUnavailable
-                      ? "Spending could not be loaded, so no difference is shown."
-                      : "Spending is missing for this month, so no difference is shown."}
+                    {spendingStatus === "loading"
+                      ? "Monthly spending is loading, so no difference is shown yet."
+                      : spendingStatus === "unavailable"
+                        ? "Spending could not be loaded, so no difference is shown."
+                        : "Spending is missing for this month, so no difference is shown."}
                   </p>
                 )}
               </div>
@@ -1347,9 +1354,11 @@ export function IncomeVsSpendingCard({
                           item.spendingCurrency,
                           hideValues,
                         ).text
-                      : spendingUnavailable
-                        ? "Unavailable"
-                        : "Not loaded"}
+                      : spendingStatus === "loading"
+                        ? "Loading"
+                        : spendingStatus === "unavailable"
+                          ? "Unavailable"
+                          : "Not loaded"}
                   </td>
                   <td>
                     {item.netRegularOnly && item.netAll

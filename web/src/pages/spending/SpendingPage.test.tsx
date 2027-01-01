@@ -1241,4 +1241,91 @@ describe("SpendingPage", () => {
     expect(trendCard.textContent).toContain("€4,145.00");
     expect(donutCenter.textContent).toContain("€4,145.00");
   });
+
+  it("keeps the income card on screen and preserves the selected month while retrying failed monthly spending", async () => {
+    let spendingAttempt = 0;
+    let resolveRetrySpending: ((value: Response) => void) | null = null;
+
+    vi.mocked(fetch).mockImplementation((_input, init) => {
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as { query: string })
+        : null;
+      const query = body?.query ?? "";
+
+      if (query.includes("cashRunway")) {
+        return gqlResponse({
+          cashRunway: {
+            ...sampleRunway,
+            monthsUsed: ["2026-02", "2026-03"],
+          },
+        });
+      }
+      if (query.includes("monthlyIncome")) {
+        return gqlResponse({ monthlyIncome: sampleMonthlyIncome });
+      }
+      if (query.includes("monthlySpending")) {
+        spendingAttempt += 1;
+        if (spendingAttempt === 1) {
+          return Promise.reject(new Error("spending failed"));
+        }
+        return new Promise<Response>((resolve) => {
+          resolveRetrySpending = resolve;
+        });
+      }
+
+      throw new Error(`Unhandled GQL query: ${query}`);
+    });
+
+    renderSpendingPage();
+
+    await screen.findByTestId("cash-flow-card");
+    await screen.findByTestId("monthly-spending-error-state");
+
+    // Select Feb 2026 before retrying spending
+    fireEvent.click(screen.getByTestId("cash-flow-column-2026-02"));
+    expect(
+      screen.getByTestId("cash-flow-column-2026-02").getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(screen.getByTestId("cash-flow-detail-title").textContent).toBe(
+      "Feb 2026",
+    );
+
+    // Retry failed spending: while the retry is in flight, the income card and selection must stay
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByTestId("monthly-spending-loading-state");
+
+    expect(screen.getByTestId("cash-flow-card")).toBeTruthy();
+    expect(
+      screen.getByTestId("cash-flow-column-2026-02").getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(screen.getByTestId("cash-flow-detail-title").textContent).toBe(
+      "Feb 2026",
+    );
+
+    // Once spending resolves, the selected month stays selected and gains spending & difference
+    resolveRetrySpending!(
+      new Response(
+        JSON.stringify({ data: { monthlySpending: sampleMonthlySpending } }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    await screen.findByTestId("monthly-spending-card");
+    expect(screen.getByTestId("cash-flow-card")).toBeTruthy();
+    expect(
+      screen.getByTestId("cash-flow-column-2026-02").getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(screen.getByTestId("cash-flow-detail-title").textContent).toBe(
+      "Feb 2026",
+    );
+    expect(screen.getByTestId("cash-flow-detail").textContent).toContain(
+      "€1,300.00",
+    );
+    expect(screen.getByTestId("cash-flow-difference").textContent).toContain(
+      "From savings",
+    );
+    expect(screen.getByTestId("cash-flow-difference").textContent).toContain(
+      "€300.00",
+    );
+  });
 });
