@@ -1,8 +1,7 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { UiStateProvider } from "@/lib/ui-state-provider";
-import { ResizeObserverMock } from "@/test/browser-mocks";
 
 import {
   buildSpendingModel,
@@ -12,7 +11,7 @@ import {
   type SpendingMonthData,
   type SpendingPeriodId,
 } from "./spending-model";
-import { SpendingTrendCard, TrendTooltip } from "./SpendingTrendCard";
+import { SpendingTrendCard } from "./SpendingTrendCard";
 
 function makeCategory(
   category: string,
@@ -88,17 +87,12 @@ function renderTrendCard(
 }
 
 describe("SpendingTrendCard", () => {
-  beforeEach(() => {
-    vi.stubGlobal("ResizeObserver", ResizeObserverMock);
-  });
-
   afterEach(() => {
     cleanup();
     window.localStorage.clear();
-    vi.unstubAllGlobals();
   });
 
-  it("renders up to 6 columns oldest-left with readable totals, ordinary/exceptional legend, and average line", () => {
+  it("renders up to 6 columns oldest-left with formatted months, visible totals outside the hidden table, and average in legend only", () => {
     const months = [
       makeMonth("2026-05", [
         makeCategory("Housing", "1000.000000"),
@@ -117,11 +111,16 @@ describe("SpendingTrendCard", () => {
     expect(screen.getByTestId("spending-trend-card")).toBeTruthy();
     expect(screen.getByText("Last 6 months")).toBeTruthy();
 
-    // Legend clearly explains Ordinary and Exceptional
+    // Legend clearly explains Ordinary, Exceptional, and Average
     const legend = screen.getByTestId("spending-trend-legend");
     expect(legend.textContent).toContain("Ordinary");
     expect(legend.textContent).toContain("Exceptional");
     expect(legend.textContent).toContain("€1,500.00");
+
+    // No average text label inside the chart (point 1)
+    expect(screen.queryByTestId("spending-trend-average-label")).toBeNull();
+    const chartBars = screen.getByTestId("spending-trend-chart-bars");
+    expect(chartBars.querySelector("line.recharts-reference-line-line")).toBeTruthy();
 
     // 2025-11 is excluded (7th oldest); 2025-12..2026-05 are rendered oldest-left
     expect(screen.queryByTestId("spending-trend-column-2025-11")).toBeNull();
@@ -132,19 +131,25 @@ describe("SpendingTrendCard", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
-    // Exact totals readable without hovering
-    expect(screen.getAllByText("€900.00").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("€1,500.00").length).toBeGreaterThanOrEqual(1);
-
-    // Average line is rendered with its amount
-    expect(screen.getByTestId("spending-trend-average-label")).toBeTruthy();
+    // Visible totals inside the chart (outside the sr-only table)
     expect(
-      screen.getByTestId("spending-trend-average-label").textContent,
-    ).toContain("€1,500.00");
+      within(chartBars).getByTestId("spending-trend-total-2025-12").textContent,
+    ).toBe("€900.00");
+    expect(
+      within(chartBars).getByTestId("spending-trend-total-2026-05").textContent,
+    ).toBe("€1,500.00");
 
-    // Accessible text equivalent table contains the same data
+    // Month ticks formatted as Mon YYYY where year starts/changes, Mon otherwise; never YYYY-MM
+    expect(chartBars.textContent).toContain("Dec 2025");
+    expect(chartBars.textContent).toContain("Jan 2026");
+    expect(chartBars.textContent).toContain("May");
+    expect(chartBars.textContent).not.toContain("2025-12");
+    expect(chartBars.textContent).not.toContain("2026-05");
+
+    // Accessible text equivalent table uses formatted months and exact amounts
     const table = screen.getByTestId("spending-trend-table");
-    expect(table.textContent).toContain("2026-05");
+    expect(table.textContent).toContain("May 2026");
+    expect(table.textContent).not.toContain("2026-05");
     expect(table.textContent).toContain("€1,000.00");
     expect(table.textContent).toContain("€500.00");
   });
@@ -157,7 +162,8 @@ describe("SpendingTrendCard", () => {
 
     renderTrendCard(months, { runway: undefined });
 
-    expect(screen.queryByTestId("spending-trend-average-label")).toBeNull();
+    const chartBars = screen.getByTestId("spending-trend-chart-bars");
+    expect(chartBars.querySelector("line.recharts-reference-line-line")).toBeNull();
     expect(screen.getByTestId("spending-trend-legend").textContent).not.toContain(
       "Average",
     );
@@ -199,10 +205,13 @@ describe("SpendingTrendCard", () => {
     expect(screen.queryByTestId("spending-trend-partial-2026-04")).toBeNull();
   });
 
-  it("selects a month by clicking or activating its column with keyboard and marks the selected column", () => {
+  it("selects a month by clicking or keyboard without focusing the plot SVG, has no tooltip, and shows ordinary/exceptional amounts in the page", () => {
     const onSelectPeriod = vi.fn();
     const months = [
-      makeMonth("2026-03", [makeCategory("Housing", "1400.000000")]),
+      makeMonth("2026-03", [
+        makeCategory("Housing", "1000.000000"),
+        makeCategory("Taxes", "400.000000", true),
+      ]),
       makeMonth("2026-02", [makeCategory("Housing", "1300.000000")]),
     ];
 
@@ -211,9 +220,29 @@ describe("SpendingTrendCard", () => {
       onSelectPeriod,
     });
 
+    // Plot SVG is not focusable (no frame around the whole plot on click/tap)
+    const chartBars = screen.getByTestId("spending-trend-chart-bars");
+    const svg = chartBars.querySelector("svg.recharts-surface");
+    expect(svg).toBeTruthy();
+    expect(svg!.getAttribute("tabindex")).toBeNull();
+    expect(svg!.getAttribute("role")).toBeNull();
+
+    // No tooltip is rendered
+    expect(screen.queryByTestId("spending-trend-tooltip")).toBeNull();
+
+    // Selected month's ordinary and exceptional amounts are visible without hovering
+    const summary = screen.getByTestId("spending-trend-selected-summary");
+    expect(summary.textContent).toContain("Mar 2026");
+    expect(summary.textContent).toContain("Ordinary");
+    expect(summary.textContent).toContain("€1,000.00");
+    expect(summary.textContent).toContain("Exceptional");
+    expect(summary.textContent).toContain("€400.00");
+
+    // Columns remain keyboard-focusable with visible keyboard focus style
     const colMar = screen.getByTestId("spending-trend-column-2026-03");
     const colFeb = screen.getByTestId("spending-trend-column-2026-02");
-
+    expect(colMar.getAttribute("tabindex")).toBe("0");
+    expect(colMar.getAttribute("class")).toContain("focus-visible:outline");
     expect(colMar.getAttribute("data-selected")).toBe("true");
     expect(colMar.getAttribute("aria-pressed")).toBe("true");
     expect(colFeb.getAttribute("data-selected")).toBe("false");
@@ -237,32 +266,62 @@ describe("SpendingTrendCard", () => {
 
     renderTrendCard(months);
 
+    const chartBars = screen.getByTestId("spending-trend-chart-bars");
     expect(screen.getByTestId("spending-trend-column-2026-03")).toBeTruthy();
     expect(screen.getByTestId("spending-trend-column-2026-02")).toBeTruthy();
-    expect(screen.getAllByText("-€80.00").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("€0.00").length).toBeGreaterThanOrEqual(1);
+    expect(
+      within(chartBars).getByTestId("spending-trend-total-2026-03").textContent,
+    ).toBe("-€80.00");
+    expect(
+      within(chartBars).getByTestId("spending-trend-total-2026-02").textContent,
+    ).toBe("€0.00");
   });
 
-  it("scales mixed currencies per currency and omits the average line", () => {
+  it("scales mixed currencies per currency, omits the average line, and renders non-EUR currency codes visibly", () => {
     const months = [
-      makeMonth("2026-05", [makeCategory("Housing", "800.000000")], {
-        currency: "CHF",
-      }),
+      makeMonth(
+        "2026-05",
+        [
+          makeCategory("Housing", "600.000000"),
+          makeCategory("Repair", "200.000000", true),
+        ],
+        { currency: "CHF" },
+      ),
       makeMonth("2026-04", [makeCategory("Housing", "1000.000000")], {
         currency: "EUR",
       }),
     ];
 
-    renderTrendCard(months, { runway: makeRunway() });
+    renderTrendCard(months, {
+      runway: makeRunway(),
+      selectedPeriod: "2026-05",
+    });
 
     expect(screen.getByText(/scaled per currency/i)).toBeTruthy();
-    expect(screen.queryByTestId("spending-trend-average-label")).toBeNull();
-    expect(screen.getAllByText(/800\.00/).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("€1,000.00").length).toBeGreaterThanOrEqual(1);
+    const chartBars = screen.getByTestId("spending-trend-chart-bars");
+    expect(chartBars.querySelector("line.recharts-reference-line-line")).toBeNull();
+
+    // Visible CHF total outside the sr-only table shows CHF, not EUR
+    const chfTotal = within(chartBars).getByTestId(
+      "spending-trend-total-2026-05",
+    ).textContent;
+    expect(chfTotal).toContain("800.00");
+    expect(chfTotal).toContain("CHF");
+    expect(chfTotal).not.toContain("€");
+
+    expect(
+      within(chartBars).getByTestId("spending-trend-total-2026-04").textContent,
+    ).toBe("€1,000.00");
+
+    // Selected CHF month summary also uses CHF
+    const summary = screen.getByTestId("spending-trend-selected-summary");
+    expect(summary.textContent).toContain("600.00 CHF");
+    expect(summary.textContent).toContain("200.00 CHF");
+    expect(summary.textContent).not.toContain("€");
     expect(screen.queryByText(/1,800/)).toBeNull();
   });
 
-  it("hides every amount in chart labels, average line, legend, and accessible text when hide values is enabled", () => {
+  it("hides every amount in text, attributes, and raw markup when hide values is enabled", () => {
     window.localStorage.setItem("ui.hide_values", "true");
 
     const months = [
@@ -273,14 +332,39 @@ describe("SpendingTrendCard", () => {
       makeMonth("2026-02", [makeCategory("Housing", "1300.000000")]),
     ];
 
-    const { container } = renderTrendCard(months, { runway: makeRunway() });
+    const { container } = renderTrendCard(months, {
+      selectedPeriod: "2026-03",
+      runway: makeRunway({
+        monthsUsed: ["2026-02", "2026-03"],
+        allSpending: {
+          averageMonthlySpending: "4145.016667",
+          runwayMonths: 11,
+          runwayYears: 0,
+          runwayRemainingMonths: 11,
+          exactMonths: "11.580170",
+        },
+      }),
+    });
+
+    const html = container.innerHTML;
+    // Neither formatted nor raw/unrounded amounts may appear anywhere in DOM markup
+    for (const forbidden of [
+      "4145.016667",
+      "4145.02",
+      "4,145",
+      "4145",
+      "1,900",
+      "1900",
+      "1,450",
+      "1450",
+      "1,300",
+      "1300",
+      "450",
+    ]) {
+      expect(html).not.toContain(forbidden);
+    }
 
     const text = container.textContent ?? "";
-    expect(text).not.toContain("1,900");
-    expect(text).not.toContain("1,450");
-    expect(text).not.toContain("1,300");
-    expect(text).not.toContain("1,500");
-    expect(text).not.toContain("450");
     expect(text).toContain("€••••");
 
     // Accessible attributes must also contain zero raw amounts
@@ -289,48 +373,11 @@ describe("SpendingTrendCard", () => {
     expect(ariaLabel).not.toContain("1,900");
     expect(ariaLabel).not.toContain("1,450");
     expect(ariaLabel).not.toContain("450");
+    expect(ariaLabel).toContain("Mar 2026");
     expect(ariaLabel).toContain("€••••");
 
     expect(
       screen.getByTestId("spending-trend-chart-bars").getAttribute("data-hidden"),
     ).toBe("true");
-  });
-
-  it("masks amounts in the trend tooltip when hide values is enabled", () => {
-    const model = buildSpendingModel(
-      [
-        makeMonth("2026-03", [
-          makeCategory("Housing", "1450.000000"),
-          makeCategory("Taxes", "450.000000", true),
-        ]),
-      ],
-      undefined,
-      "2026-04",
-    );
-    const point = model.trend.months[0];
-
-    const { rerender } = render(
-      <TrendTooltip
-        active
-        hideValues={false}
-        payload={[{ payload: { ...point, totalLabel: "€1,900.00", remainingDraw: 100 } }]}
-      />,
-    );
-    const tooltip = screen.getByTestId("spending-trend-tooltip");
-    expect(tooltip.textContent).toContain("€1,900.00");
-    expect(tooltip.textContent).toContain("€1,450.00");
-    expect(tooltip.textContent).toContain("€450.00");
-
-    rerender(
-      <TrendTooltip
-        active
-        hideValues
-        payload={[{ payload: { ...point, totalLabel: "€••••", remainingDraw: 100 } }]}
-      />,
-    );
-    expect(tooltip.textContent).not.toContain("1,900");
-    expect(tooltip.textContent).not.toContain("1,450");
-    expect(tooltip.textContent).not.toContain("450");
-    expect(tooltip.textContent).toContain("€••••");
   });
 });

@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import {
   Bar,
   BarChart,
   CartesianGrid,
   ReferenceLine,
-  Tooltip,
+  ResponsiveContainer,
   XAxis,
   YAxis,
 } from "recharts";
@@ -19,12 +19,15 @@ import { MoneyText } from "@/lib/money";
 import { useUiState } from "@/lib/ui-state";
 
 import {
+  formatSpendingMonth,
+  formatSpendingMonthShort,
   type SpendingPeriodId,
   type SpendingTrendModel,
   type TrendMonthPoint,
 } from "./spending-model";
 
 interface TrendChartDatum extends TrendMonthPoint {
+  axisLabel: string;
   totalLabel: string;
   remainingDraw: number;
 }
@@ -43,9 +46,15 @@ interface TickRenderProps {
   payload?: { value?: string };
 }
 
-interface ReferenceLabelProps {
-  viewBox?: { x?: number; y?: number; width?: number; height?: number };
+interface ReferenceLineShapeProps {
+  x1?: number;
+  y1?: number;
+  x2?: number;
+  y2?: number;
 }
+
+const CHART_HEIGHT = 212;
+const LABEL_FONT_SIZE = 10;
 
 function roundedTopRectPath(
   x: number,
@@ -69,92 +78,6 @@ function roundedTopRectPath(
   ].join(" ");
 }
 
-export function TrendTooltip({
-  active,
-  payload,
-  hideValues,
-}: {
-  active?: boolean;
-  payload?: Array<{ payload?: TrendChartDatum }>;
-  hideValues: boolean;
-}) {
-  if (!active || !payload?.length) return null;
-  const item = payload[0]?.payload;
-  if (!item) return null;
-
-  return (
-    <div
-      className="rounded-md border border-border bg-background px-3 py-2 text-xs shadow-sm"
-      data-testid="spending-trend-tooltip"
-    >
-      <div className="mb-1 flex items-center gap-1.5 font-medium text-foreground">
-        <span className="font-mono tabular-nums">{item.month}</span>
-        {item.isPartial ? (
-          <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-            Partial
-          </span>
-        ) : null}
-      </div>
-      <dl className="space-y-0.5 font-mono tabular-nums">
-        <div className="flex items-center justify-between gap-4">
-          <dt className="font-sans text-muted-foreground">Total</dt>
-          <dd className="font-semibold text-foreground">
-            {formatMoney(item.total, item.currency, hideValues).text}
-          </dd>
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <dt className="font-sans text-muted-foreground">Ordinary</dt>
-          <dd className="text-foreground">
-            {formatMoney(item.ordinary, item.currency, hideValues).text}
-          </dd>
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <dt className="font-sans text-muted-foreground">Exceptional</dt>
-          <dd className="text-foreground">
-            {formatMoney(item.exceptional, item.currency, hideValues).text}
-          </dd>
-        </div>
-      </dl>
-    </div>
-  );
-}
-
-const DEFAULT_CHART_WIDTH = 600;
-const CHART_HEIGHT = 240;
-
-function useContainerWidth(fallbackWidth: number = DEFAULT_CHART_WIDTH) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [width, setWidth] = useState(fallbackWidth);
-
-  useEffect(() => {
-    const node = ref.current;
-    if (!node) return;
-
-    const update = (nextWidth: number) => {
-      if (nextWidth > 0) {
-        setWidth(Math.floor(nextWidth));
-      }
-    };
-
-    update(node.getBoundingClientRect().width);
-
-    if (typeof ResizeObserver === "undefined") {
-      return;
-    }
-
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (entry) {
-        update(entry.contentRect.width);
-      }
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-
-  return { ref, width };
-}
-
 export function SpendingTrendCard({
   trend,
   selectedPeriod,
@@ -167,12 +90,15 @@ export function SpendingTrendCard({
   hasAverageOption?: boolean;
 }) {
   const { hideValues } = useUiState();
-  const { ref: chartContainerRef, width: chartWidth } = useContainerWidth();
 
   const chartData = useMemo<TrendChartDatum[]>(
     () =>
-      trend.months.map((item) => ({
+      trend.months.map((item, index) => ({
         ...item,
+        axisLabel: formatSpendingMonthShort(
+          item.month,
+          index > 0 ? trend.months[index - 1].month : undefined,
+        ),
         totalLabel: formatMoney(item.total, item.currency, hideValues).text,
         remainingDraw: Math.max(0.01, trend.yMax - item.totalDraw),
       })),
@@ -189,12 +115,8 @@ export function SpendingTrendCard({
   }
 
   const averageLine = trend.averageLine;
-  const isCompact = chartWidth < 360;
-  const labelFontSize = isCompact ? 9 : 10;
-  const averageLabelText = averageLine
-    ? `Avg ${formatMoney(averageLine.amount, averageLine.currency, hideValues).text}`
-    : null;
   const isAverageSelected = selectedPeriod === "average";
+  const selectedMonth = monthByKey.get(selectedPeriod) ?? null;
 
   function handleSelectMonth(month: string) {
     onSelectPeriod(month);
@@ -213,7 +135,7 @@ export function SpendingTrendCard({
       item.currency,
       hideValues,
     ).text;
-    return `${item.month}, ${status}, total ${totalText}, ordinary ${ordinaryText}, exceptional ${exceptionalText}`;
+    return `${formatSpendingMonth(item.month)}, ${status}, total ${totalText}, ordinary ${ordinaryText}, exceptional ${exceptionalText}`;
   }
 
   function renderColumnSlot(props: BarRenderProps) {
@@ -231,7 +153,7 @@ export function SpendingTrendCard({
       <g
         aria-label={buildColumnAriaLabel(payload)}
         aria-pressed={isSelected}
-        className="cursor-pointer outline-none focus-visible:outline-2"
+        className="cursor-pointer outline-none focus-visible:outline-2 focus-visible:outline-ring"
         data-partial={payload.isPartial ? "true" : "false"}
         data-selected={isSelected ? "true" : "false"}
         data-testid={`spending-trend-column-${payload.month}`}
@@ -294,12 +216,11 @@ export function SpendingTrendCard({
     const fill = payload.isPartial
       ? "url(#trend-partial-exceptional)"
       : TREND_EXCEPTIONAL_COLOR;
-    const d = roundedTopRectPath(x, y, width, height, 4);
 
     return (
       <path
         className="cursor-pointer"
-        d={d}
+        d={roundedTopRectPath(x, y, width, height, 4)}
         fill={fill}
         filter={hideValues ? "url(#trend-hide-blur)" : undefined}
         onClick={() => handleSelectMonth(payload.month)}
@@ -325,7 +246,10 @@ export function SpendingTrendCard({
     const shouldSplit = parts !== null && parts.length === 2 && width < 58;
 
     return (
-      <g className="cursor-pointer" onClick={() => handleSelectMonth(payload.month)}>
+      <g
+        className="cursor-pointer"
+        onClick={() => handleSelectMonth(payload.month)}
+      >
         <rect
           fill="transparent"
           height={Math.max(0, height)}
@@ -343,11 +267,11 @@ export function SpendingTrendCard({
                 ? "var(--foreground)"
                 : "var(--muted-foreground)"
           }
-          fontSize={labelFontSize}
+          fontSize={LABEL_FONT_SIZE}
           fontWeight={isSelected ? 600 : 500}
           textAnchor="middle"
           x={centerX}
-          y={Math.max(12, barTopY - (shouldSplit ? 16 : 6))}
+          y={Math.max(11, barTopY - (shouldSplit ? 16 : 6))}
         >
           {shouldSplit ? (
             <>
@@ -382,21 +306,21 @@ export function SpendingTrendCard({
       >
         <text
           className="select-none tabular-nums"
-          dy={14}
+          dy={13}
           fill={isSelected ? "var(--foreground)" : "var(--muted-foreground)"}
-          fontSize={labelFontSize}
+          fontSize={LABEL_FONT_SIZE}
           fontWeight={isSelected ? 700 : 500}
           textAnchor="middle"
         >
-          {month}
+          {item?.axisLabel ?? formatSpendingMonth(month)}
         </text>
         {isPartial ? (
           <text
             className="select-none"
             data-testid={`spending-trend-partial-${month}`}
-            dy={28}
+            dy={25}
             fill="#d97706"
-            fontSize={10}
+            fontSize={9}
             fontWeight={600}
             textAnchor="middle"
           >
@@ -407,28 +331,51 @@ export function SpendingTrendCard({
     );
   }
 
-  function renderAverageLabel(props: ReferenceLabelProps) {
-    if (!averageLabelText) return null;
-    const viewBox = props.viewBox;
-    const rightX = (viewBox?.x ?? 0) + (viewBox?.width ?? 0) - 2;
-    const lineY = viewBox?.y ?? 16;
-    const labelY = Math.max(12, lineY - 6);
-
+  // Custom line shape omits Recharts' default forwarded `y={drawValue}` SVG
+  // attribute so the raw average amount never leaks into the DOM markup.
+  function renderAverageLineShape({
+    x1,
+    y1,
+    x2,
+    y2,
+  }: ReferenceLineShapeProps) {
+    if (x1 == null || y1 == null || x2 == null || y2 == null) {
+      return <g />;
+    }
     return (
-      <text
-        className="pointer-events-none select-none tabular-nums"
-        data-testid="spending-trend-average-label"
-        fill="var(--foreground)"
-        fontSize={10}
-        fontWeight={isAverageSelected ? 700 : 600}
-        textAnchor="end"
-        x={rightX}
-        y={labelY}
-      >
-        {averageLabelText}
-      </text>
+      <line
+        className="recharts-reference-line-line"
+        filter={hideValues ? "url(#trend-hide-blur)" : undefined}
+        stroke="var(--foreground)"
+        strokeDasharray="5 4"
+        strokeOpacity={isAverageSelected ? 0.9 : 0.55}
+        strokeWidth={isAverageSelected ? 2 : 1.5}
+        x1={x1}
+        x2={x2}
+        y1={y1}
+        y2={y2}
+      />
     );
   }
+
+  const averageLegendContent = averageLine ? (
+    <>
+      <span
+        aria-hidden="true"
+        className="inline-block w-4 border-t-2 border-dashed border-foreground/70"
+      />
+      <span>
+        Average:{" "}
+        <MoneyText
+          className="font-medium text-foreground"
+          currency={averageLine.currency}
+          hidden={hideValues}
+          value={averageLine.amount}
+        />
+        /mo
+      </span>
+    </>
+  ) : null;
 
   return (
     <Card className="min-w-0 bg-background" data-testid="spending-trend-card">
@@ -443,7 +390,7 @@ export function SpendingTrendCard({
           </span>
         </div>
       </CardHeader>
-      <CardContent className="min-w-0 space-y-4 px-3 pb-5 pt-5 sm:px-6">
+      <CardContent className="flex min-w-0 flex-col gap-3 px-3 pb-4 pt-4 sm:px-6">
         <div
           aria-label="Trend legend"
           className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground"
@@ -474,7 +421,7 @@ export function SpendingTrendCard({
               <span>Partial</span>
             </span>
           ) : null}
-          {averageLine ? (
+          {averageLegendContent ? (
             hasAverageOption ? (
               <button
                 aria-pressed={isAverageSelected}
@@ -487,40 +434,14 @@ export function SpendingTrendCard({
                 onClick={() => onSelectPeriod("average")}
                 type="button"
               >
-                <span
-                  aria-hidden="true"
-                  className="inline-block w-4 border-t-2 border-dashed border-foreground/70"
-                />
-                <span>
-                  Average:{" "}
-                  <MoneyText
-                    className="font-medium text-foreground"
-                    currency={averageLine.currency}
-                    hidden={hideValues}
-                    value={averageLine.amount}
-                  />
-                  /mo
-                </span>
+                {averageLegendContent}
               </button>
             ) : (
               <span
                 className="inline-flex items-center gap-1.5"
                 data-testid="spending-trend-average-legend"
               >
-                <span
-                  aria-hidden="true"
-                  className="inline-block w-4 border-t-2 border-dashed border-foreground/70"
-                />
-                <span>
-                  Average:{" "}
-                  <MoneyText
-                    className="font-medium text-foreground"
-                    currency={averageLine.currency}
-                    hidden={hideValues}
-                    value={averageLine.amount}
-                  />
-                  /mo
-                </span>
+                {averageLegendContent}
               </span>
             )
           ) : null}
@@ -530,15 +451,18 @@ export function SpendingTrendCard({
           className="min-w-0 w-full overflow-hidden"
           data-hidden={hideValues ? "true" : "false"}
           data-testid="spending-trend-chart-bars"
-          ref={chartContainerRef}
         >
-          <BarChart
-            barCategoryGap="18%"
-            data={chartData}
+          <ResponsiveContainer
             height={CHART_HEIGHT}
-            margin={{ top: 28, right: 6, left: 6, bottom: 14 }}
-            width={chartWidth}
+            initialDimension={{ width: 600, height: CHART_HEIGHT }}
+            width="100%"
           >
+            <BarChart
+              accessibilityLayer={false}
+              barCategoryGap="18%"
+              data={chartData}
+              margin={{ top: 22, right: 6, left: 6, bottom: 0 }}
+            >
               <defs>
                 <pattern
                   height={6}
@@ -598,16 +522,12 @@ export function SpendingTrendCard({
               <XAxis
                 axisLine={{ stroke: "var(--border)" }}
                 dataKey="month"
-                height={40}
+                height={trend.hasAnyPartial ? 32 : 20}
                 interval={0}
                 tick={renderMonthTick}
                 tickLine={false}
               />
               <YAxis domain={[0, trend.yMax]} hide />
-              <Tooltip
-                content={<TrendTooltip hideValues={hideValues} />}
-                cursor={{ fill: "var(--muted)", fillOpacity: 0.35 }}
-              />
               <Bar
                 dataKey="ordinaryDraw"
                 isAnimationActive={false}
@@ -632,20 +552,64 @@ export function SpendingTrendCard({
                 maxBarSize={64}
                 shape={renderRemainingSpacer}
                 stackId="spending"
-                tooltipType="none"
               />
-            {averageLine ? (
-              <ReferenceLine
-                label={renderAverageLabel}
-                stroke="var(--foreground)"
-                strokeDasharray="5 4"
-                strokeOpacity={isAverageSelected ? 0.9 : 0.55}
-                strokeWidth={isAverageSelected ? 2 : 1.5}
-                y={averageLine.drawValue}
-              />
-            ) : null}
-          </BarChart>
+              {averageLine ? (
+                <ReferenceLine
+                  shape={renderAverageLineShape}
+                  y={averageLine.drawValue}
+                />
+              ) : null}
+            </BarChart>
+          </ResponsiveContainer>
         </div>
+
+        {selectedMonth ? (
+          <div
+            className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/60 pt-3 text-xs text-muted-foreground"
+            data-testid="spending-trend-selected-summary"
+          >
+            <span className="font-medium text-foreground">
+              {formatSpendingMonth(selectedMonth.month)}
+            </span>
+            {selectedMonth.isPartial ? (
+              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                Partial
+              </span>
+            ) : null}
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className="inline-block h-2 w-2 shrink-0 rounded-xs"
+                style={{ backgroundColor: TREND_ORDINARY_COLOR }}
+              />
+              <span>
+                Ordinary:{" "}
+                <MoneyText
+                  className="font-medium text-foreground"
+                  currency={selectedMonth.currency}
+                  hidden={hideValues}
+                  value={selectedMonth.ordinary}
+                />
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className="inline-block h-2 w-2 shrink-0 rounded-xs"
+                style={{ backgroundColor: TREND_EXCEPTIONAL_COLOR }}
+              />
+              <span>
+                Exceptional:{" "}
+                <MoneyText
+                  className="font-medium text-foreground"
+                  currency={selectedMonth.currency}
+                  hidden={hideValues}
+                  value={selectedMonth.exceptional}
+                />
+              </span>
+            </span>
+          </div>
+        ) : null}
 
         <table className="sr-only" data-testid="spending-trend-table">
           <caption>
@@ -666,7 +630,7 @@ export function SpendingTrendCard({
           <tbody>
             {chartData.map((item) => (
               <tr key={item.month}>
-                <td>{item.month}</td>
+                <td>{formatSpendingMonth(item.month)}</td>
                 <td>{item.isPartial ? "Partial" : "Complete"}</td>
                 <td>
                   {formatMoney(item.total, item.currency, hideValues).text}
