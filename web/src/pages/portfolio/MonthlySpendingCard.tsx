@@ -34,29 +34,48 @@ function getCurrentCalendarMonth(now: Date = new Date()): string {
   return `${year}-${month}`;
 }
 
-function buildCategoryColors(
+function normalizeCategoryKey(category: string): string {
+  return category.trim().toLowerCase();
+}
+
+interface CategoryLegendEntry {
+  key: string;
+  label: string;
+  color: string;
+}
+
+function buildCategoryColorIndex(
   months: MonthlySpendingQuery["monthlySpending"],
-): Map<string, string> {
-  const unique = new Set<string>();
+): {
+  colorByKey: Map<string, string>;
+  legendEntries: CategoryLegendEntry[];
+} {
+  const labelByKey = new Map<string, string>();
   for (const month of months) {
     for (const item of month.categories) {
-      unique.add(item.category);
+      const key = normalizeCategoryKey(item.category);
+      if (!labelByKey.has(key)) {
+        labelByKey.set(key, item.category);
+      }
     }
   }
 
-  const sorted = [...unique].sort(
-    (a, b) =>
-      a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b),
-  );
+  const sortedKeys = [...labelByKey.keys()].sort((a, b) => a.localeCompare(b));
 
-  const map = new Map<string, string>();
-  sorted.forEach((category, index) => {
-    map.set(
-      category,
-      SPENDING_CATEGORY_COLORS[index % SPENDING_CATEGORY_COLORS.length],
-    );
+  const colorByKey = new Map<string, string>();
+  const legendEntries: CategoryLegendEntry[] = [];
+  sortedKeys.forEach((key, index) => {
+    const color =
+      SPENDING_CATEGORY_COLORS[index % SPENDING_CATEGORY_COLORS.length];
+    colorByKey.set(key, color);
+    legendEntries.push({
+      key,
+      label: labelByKey.get(key) ?? key,
+      color,
+    });
   });
-  return map;
+
+  return { colorByKey, legendEntries };
 }
 
 export function MonthlySpendingCard() {
@@ -74,7 +93,10 @@ export function MonthlySpendingCard() {
     [data],
   );
 
-  const categoryColors = useMemo(() => buildCategoryColors(months), [months]);
+  const { colorByKey, legendEntries } = useMemo(
+    () => buildCategoryColorIndex(months),
+    [months],
+  );
 
   const maxPositiveByCurrency = useMemo(() => {
     const map = new Map<string, number>();
@@ -97,7 +119,6 @@ export function MonthlySpendingCard() {
 
   const currentCalendarMonth = getCurrentCalendarMonth();
   const hasMultipleCurrencies = maxPositiveByCurrency.size > 1;
-  const legendEntries = [...categoryColors.entries()];
 
   return (
     <Card className="bg-background" data-testid="monthly-spending-card">
@@ -118,9 +139,9 @@ export function MonthlySpendingCard() {
           className="flex flex-wrap gap-x-4 gap-y-2"
           data-testid="spending-category-legend"
         >
-          {legendEntries.map(([category, color]) => (
+          {legendEntries.map(({ key, label, color }) => (
             <div
-              key={category}
+              key={key}
               className="flex items-center gap-1.5 text-xs text-muted-foreground"
             >
               <span
@@ -128,7 +149,7 @@ export function MonthlySpendingCard() {
                 className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
                 style={{ backgroundColor: color }}
               />
-              <span>{category}</span>
+              <span>{label}</span>
             </div>
           ))}
         </div>
@@ -195,7 +216,7 @@ export function MonthlySpendingCard() {
                         const segmentWidthPct =
                           (Number(cat.amount) / positiveSum) * 100;
                         const color =
-                          categoryColors.get(cat.category) ??
+                          colorByKey.get(normalizeCategoryKey(cat.category)) ??
                           SPENDING_CATEGORY_COLORS[0];
                         return (
                           <div
@@ -218,7 +239,7 @@ export function MonthlySpendingCard() {
                 <div className="grid grid-cols-1 gap-x-6 gap-y-1.5 pt-0.5 sm:grid-cols-2 lg:grid-cols-3">
                   {item.categories.map((cat) => {
                     const color =
-                      categoryColors.get(cat.category) ??
+                      colorByKey.get(normalizeCategoryKey(cat.category)) ??
                       SPENDING_CATEGORY_COLORS[0];
                     const numeric = Number(cat.amount);
                     const isNegative = !Number.isNaN(numeric) && numeric < 0;
