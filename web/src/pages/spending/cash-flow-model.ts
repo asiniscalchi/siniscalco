@@ -2,10 +2,13 @@ import { type MonthlyIncomeQuery } from "@/gql/types";
 
 import {
   absBigInt,
+  type CashRunwayData,
   DECIMAL_SCALE,
   divideExact,
   formatExactAmount,
+  formatSpendingMonth,
   getCurrentCalendarMonth,
+  isMonthPartial,
   normalizeCategoryKey,
   parseExactAmount,
   type SpendingMonthData,
@@ -80,6 +83,7 @@ export interface CashFlowModel {
   hasMultipleCurrencies: boolean;
   hasAnyPartial: boolean;
   average: CashFlowAverageSummary | null;
+  averageUnavailableReason: string | null;
   defaultSelection: CashFlowSelectionId;
   yMax: number;
 }
@@ -231,10 +235,109 @@ function buildAverageSummary(
   };
 }
 
+function buildAverageForRunwayMonths(
+  runway: CashRunwayData | undefined,
+  incomeByMonth: Map<string, IncomeMonthData>,
+  spendingByMonth: Map<string, SpendingMonthData>,
+  pointByMonth: Map<string, CashFlowMonthPoint>,
+  currentCalendarMonth: string,
+  spendingUnavailable: boolean,
+): { average: CashFlowAverageSummary | null; reason: string | null } {
+  if (spendingUnavailable) {
+    return {
+      average: null,
+      reason: "Average unavailable: monthly spending could not be loaded.",
+    };
+  }
+
+  if (!runway || runway.status !== "OK" || !runway.allSpending) {
+    return {
+      average: null,
+      reason: "Average unavailable: cash runway is not available.",
+    };
+  }
+
+  if (runway.monthsUsed.length < 2) {
+    return {
+      average: null,
+      reason: "Average needs at least 2 complete months.",
+    };
+  }
+
+  const runwayMonths = [...runway.monthsUsed].sort((a, b) =>
+    a.localeCompare(b),
+  );
+  const missingIncome = runwayMonths.filter((m) => !incomeByMonth.has(m));
+  const missingSpending = runwayMonths.filter((m) => !spendingByMonth.has(m));
+
+  if (missingIncome.length > 0 && missingSpending.length > 0) {
+    const sameMissing =
+      missingIncome.length === missingSpending.length &&
+      missingIncome.every((m, idx) => m === missingSpending[idx]);
+    return {
+      average: null,
+      reason: sameMissing
+        ? `Average unavailable: income and spending not loaded for ${missingIncome.map(formatSpendingMonth).join(", ")}.`
+        : `Average unavailable: income not loaded for ${missingIncome.map(formatSpendingMonth).join(", ")}; spending not loaded for ${missingSpending.map(formatSpendingMonth).join(", ")}.`,
+    };
+  }
+
+  if (missingIncome.length > 0) {
+    return {
+      average: null,
+      reason: `Average unavailable: income not loaded for ${missingIncome.map(formatSpendingMonth).join(", ")}.`,
+    };
+  }
+
+  if (missingSpending.length > 0) {
+    return {
+      average: null,
+      reason: `Average unavailable: spending not loaded for ${missingSpending.map(formatSpendingMonth).join(", ")}.`,
+    };
+  }
+
+  const partialMonths = runwayMonths.filter(
+    (m) =>
+      isMonthPartial(incomeByMonth.get(m)!, currentCalendarMonth) ||
+      isMonthPartial(spendingByMonth.get(m)!, currentCalendarMonth),
+  );
+  if (partialMonths.length > 0) {
+    return {
+      average: null,
+      reason: `Average unavailable: ${partialMonths.map(formatSpendingMonth).join(", ")} ${partialMonths.length === 1 ? "is" : "are"} partial.`,
+    };
+  }
+
+  const currency = runway.displayCurrency;
+  const pairedPoints: CashFlowMonthPoint[] = [];
+  for (const monthKey of runwayMonths) {
+    const point = pointByMonth.get(monthKey);
+    if (
+      !point ||
+      point.incomeCurrency !== currency ||
+      point.spendingCurrency !== currency
+    ) {
+      return {
+        average: null,
+        reason:
+          "Average unavailable: currencies do not match across the runway months.",
+      };
+    }
+    pairedPoints.push(point);
+  }
+
+  return {
+    average: buildAverageSummary(pairedPoints),
+    reason: null,
+  };
+}
+
 export function buildCashFlowModel(
   incomeMonths: IncomeMonthData[],
   spendingMonths: SpendingMonthData[],
+  runway: CashRunwayData | undefined,
   currentCalendarMonth: string = getCurrentCalendarMonth(),
+  options: { spendingUnavailable?: boolean } = {},
 ): CashFlowModel {
   const incomeByMonth = new Map(incomeMonths.map((m) => [m.month, m]));
   const spendingByMonth = new Map(spendingMonths.map((m) => [m.month, m]));
@@ -407,17 +510,20 @@ export function buildCashFlowModel(
     }
   }
 
-  const completePairedMonths = points.filter(
-    (m) =>
-      !m.isPartial && m.hasIncome && m.hasSpending && !m.hasCurrencyMismatch,
-  );
-  const average = buildAverageSummary(completePairedMonths);
+  const pointByMonth = new Map(points.map((p) => [p.month, p]));
+  const { average, reason: averageUnavailableReason } =
+    buildAverageForRunwayMonths(
+      runway,
+      incomeByMonth,
+      spendingByMonth,
+      pointByMonth,
+      currentCalendarMonth,
+      options.spendingUnavailable ?? false,
+    );
 
   const defaultSelection: CashFlowSelectionId = average
     ? "average"
-    : completePairedMonths.length === 1
-      ? completePairedMonths[0].month
-      : (points[points.length - 1]?.month ?? "");
+    : (points[points.length - 1]?.month ?? "");
 
   const maxBar = points.reduce(
     (max, p) => Math.max(max, p.incomeDraw, p.spendingDraw),
@@ -434,6 +540,7 @@ export function buildCashFlowModel(
     hasMultipleCurrencies,
     hasAnyPartial: points.some((p) => p.isPartial),
     average,
+    averageUnavailableReason,
     defaultSelection,
     yMax,
   };

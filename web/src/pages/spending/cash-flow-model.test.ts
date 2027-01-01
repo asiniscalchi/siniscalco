@@ -15,10 +15,33 @@ import {
   type IncomeMonthData,
 } from "./cash-flow-model";
 import {
+  type CashRunwayData,
   formatExactAmount,
   parseExactAmount,
   type SpendingMonthData,
 } from "./spending-model";
+
+function makeRunway(
+  monthsUsed: string[],
+  overrides: Partial<CashRunwayData> = {},
+): CashRunwayData {
+  return {
+    status: "OK",
+    displayCurrency: "EUR",
+    cashAmount: "48000.000000",
+    monthsUsed,
+    isStale: false,
+    allSpending: {
+      averageMonthlySpending: "2000.000000",
+      runwayMonths: 24,
+      runwayYears: 2,
+      runwayRemainingMonths: 0,
+      exactMonths: "24.000000",
+    },
+    withoutExceptional: null,
+    ...overrides,
+  };
+}
 
 function makeIncome(
   month: string,
@@ -94,7 +117,12 @@ describe("buildCashFlowModel", () => {
       makeSpending("2026-01", "2000.000000"),
     ];
 
-    const model = buildCashFlowModel(income, spending, "2026-07");
+    const model = buildCashFlowModel(
+      income,
+      spending,
+      makeRunway(["2026-03", "2026-04", "2026-05"]),
+      "2026-07",
+    );
 
     expect(model.months.map((m) => m.month)).toEqual([
       "2026-01",
@@ -127,7 +155,12 @@ describe("buildCashFlowModel", () => {
       makeSpending("2026-03", "1500.000000"),
     ];
 
-    const model = buildCashFlowModel(income, spending, "2026-06");
+    const model = buildCashFlowModel(
+      income,
+      spending,
+      makeRunway(["2026-01", "2026-02", "2026-03"]),
+      "2026-06",
+    );
 
     // 2026-01: income = 1400.123460, spending = 2000.123460 -> From savings 600.000000
     const jan = model.months[0];
@@ -196,7 +229,12 @@ describe("buildCashFlowModel", () => {
       makeSpending("2026-04", "900.000000", { isComplete: true }),
     ];
 
-    const model = buildCashFlowModel(income, spending, "2026-05");
+    const model = buildCashFlowModel(
+      income,
+      spending,
+      makeRunway(["2026-01", "2026-02", "2026-03"]),
+      "2026-05",
+    );
 
     expect(model.defaultSelection).toBe("average");
     expect(model.average).not.toBeNull();
@@ -253,7 +291,12 @@ describe("buildCashFlowModel", () => {
       // 2026-04 has NO spending loaded
     ];
 
-    const model = buildCashFlowModel(income, spending, "2026-06");
+    const model = buildCashFlowModel(
+      income,
+      spending,
+      makeRunway(["2026-01", "2026-02"]),
+      "2026-06",
+    );
 
     // 2026-01: zero income IS loaded -> From savings 1600
     const jan = model.months.find((m) => m.month === "2026-01")!;
@@ -294,7 +337,12 @@ describe("buildCashFlowModel", () => {
     ];
     const spending = [makeSpending("2026-04", "1200.000000")];
 
-    const model = buildCashFlowModel(income, spending, "2026-04");
+    const model = buildCashFlowModel(
+      income,
+      spending,
+      makeRunway([], { status: "NO_USABLE_MONTHS", allSpending: null }),
+      "2026-04",
+    );
     expect(model.months[0].isPartial).toBe(true);
     expect(model.average).toBeNull();
     expect(model.defaultSelection).toBe("2026-04");
@@ -309,6 +357,7 @@ describe("buildCashFlowModel", () => {
         }),
       ],
       [makeSpending("2026-01", "800.000000", { currency: "EUR" })],
+      makeRunway(["2026-01"]),
       "2026-05",
     );
     expect(mismatchModel.hasMultipleCurrencies).toBe(true);
@@ -334,6 +383,7 @@ describe("buildCashFlowModel", () => {
         makeSpending("2026-01", "1500.000000", { currency: "EUR" }),
         makeSpending("2026-02", "2500.000000", { currency: "CHF" }),
       ],
+      makeRunway(["2026-01", "2026-02"]),
       "2026-05",
     );
     expect(crossMonthModel.hasMultipleCurrencies).toBe(true);
@@ -345,24 +395,148 @@ describe("buildCashFlowModel", () => {
     expect(crossMonthModel.months[1].netAll?.magnitude).toBe("500.000000");
   });
 
-  it("opens on the single complete paired month when only one exists", () => {
+  it("uses the exact same months as cash runway so average spending matches everywhere", () => {
+    // 4 complete months exist, but cash runway uses only the 3 newest (Jan-Mar 2026)
+    const income = [
+      makeIncome("2025-12", [{ source: "Benefit", amount: "1000.000000" }]),
+      makeIncome("2026-01", [{ source: "Benefit", amount: "1200.000000" }]),
+      makeIncome("2026-02", [{ source: "Benefit", amount: "1200.000000" }]),
+      makeIncome("2026-03", [{ source: "Benefit", amount: "1200.000000" }]),
+    ];
+    const spending = [
+      makeSpending("2025-12", "3405.000000"), // would drag 4-month avg to 3960
+      makeSpending("2026-01", "4145.000000"),
+      makeSpending("2026-02", "4145.000000"),
+      makeSpending("2026-03", "4145.000000"),
+    ];
+
     const model = buildCashFlowModel(
-      [
-        makeIncome("2026-02", [{ source: "Benefit", amount: "1000.000000" }]),
-        makeIncome(
-          "2026-03",
-          [{ source: "Benefit", amount: "500.000000" }],
-          { isComplete: false },
-        ),
-      ],
-      [
-        makeSpending("2026-02", "1500.000000"),
-        makeSpending("2026-03", "700.000000", { isComplete: false }),
-      ],
+      income,
+      spending,
+      makeRunway(["2026-01", "2026-02", "2026-03"], {
+        allSpending: {
+          averageMonthlySpending: "4145.000000",
+          runwayMonths: 11,
+          runwayYears: 0,
+          runwayRemainingMonths: 11,
+          exactMonths: "11.580000",
+        },
+      }),
+      "2026-05",
+    );
+
+    expect(model.defaultSelection).toBe("average");
+    expect(model.averageUnavailableReason).toBeNull();
+    expect(model.average?.monthsUsed).toEqual(["2026-01", "2026-02", "2026-03"]);
+    expect(model.average?.spendingTotal).toBe("4145.000000");
+    expect(model.average?.incomeTotal).toBe("1200.000000");
+  });
+
+  it("omits average, explains what is missing, and opens on the newest month when income is missing for a runway month", () => {
+    const income = [
+      // 2026-01 missing income even though runway uses 2026-01..2026-03
+      makeIncome("2026-02", [{ source: "Benefit", amount: "1200.000000" }]),
+      makeIncome("2026-03", [{ source: "Benefit", amount: "1200.000000" }]),
+      makeIncome(
+        "2026-04",
+        [{ source: "Benefit", amount: "600.000000" }],
+        { isComplete: false },
+      ),
+    ];
+    const spending = [
+      makeSpending("2026-01", "2000.000000"),
+      makeSpending("2026-02", "2000.000000"),
+      makeSpending("2026-03", "2000.000000"),
+      makeSpending("2026-04", "800.000000", { isComplete: false }),
+    ];
+
+    const model = buildCashFlowModel(
+      income,
+      spending,
+      makeRunway(["2026-01", "2026-02", "2026-03"]),
       "2026-05",
     );
 
     expect(model.average).toBeNull();
+    expect(model.averageUnavailableReason).toContain("Jan 2026");
+    expect(model.averageUnavailableReason).toMatch(/income/i);
+    expect(model.defaultSelection).toBe("2026-04");
+  });
+
+  it("omits average, explains what is missing, and opens on the newest month when runway is unavailable or has fewer than 2 months", () => {
+    const income = [
+      makeIncome("2026-02", [{ source: "Benefit", amount: "1000.000000" }]),
+      makeIncome(
+        "2026-03",
+        [{ source: "Benefit", amount: "500.000000" }],
+        { isComplete: false },
+      ),
+    ];
+    const spending = [
+      makeSpending("2026-02", "1500.000000"),
+      makeSpending("2026-03", "700.000000", { isComplete: false }),
+    ];
+
+    const singleRunwayModel = buildCashFlowModel(
+      income,
+      spending,
+      makeRunway(["2026-02"]),
+      "2026-05",
+    );
+    expect(singleRunwayModel.average).toBeNull();
+    expect(singleRunwayModel.averageUnavailableReason).toBeTruthy();
+    expect(singleRunwayModel.defaultSelection).toBe("2026-03");
+
+    const missingRunwayModel = buildCashFlowModel(
+      income,
+      spending,
+      undefined,
+      "2026-05",
+    );
+    expect(missingRunwayModel.average).toBeNull();
+    expect(missingRunwayModel.averageUnavailableReason).toMatch(/cash runway/i);
+    expect(missingRunwayModel.defaultSelection).toBe("2026-03");
+
+    const unavailableRunwayModel = buildCashFlowModel(
+      income,
+      spending,
+      makeRunway(["2026-01", "2026-02"], {
+        status: "CASH_CONVERSION_UNAVAILABLE",
+        allSpending: null,
+      }),
+      "2026-05",
+    );
+    expect(unavailableRunwayModel.average).toBeNull();
+    expect(unavailableRunwayModel.averageUnavailableReason).toMatch(
+      /cash runway/i,
+    );
+    expect(unavailableRunwayModel.defaultSelection).toBe("2026-03");
+  });
+
+  it("omits average when income for a runway month is marked partial", () => {
+    const income = [
+      makeIncome("2026-01", [{ source: "Benefit", amount: "1000.000000" }]),
+      makeIncome(
+        "2026-02",
+        [{ source: "Benefit", amount: "1000.000000" }],
+        { isComplete: false },
+      ),
+    ];
+    const spending = [
+      makeSpending("2026-01", "1500.000000"),
+      makeSpending("2026-02", "1500.000000"),
+    ];
+
+    const model = buildCashFlowModel(
+      income,
+      spending,
+      makeRunway(["2026-01", "2026-02"]),
+      "2026-05",
+    );
+
+    expect(model.average).toBeNull();
+    expect(model.averageUnavailableReason).toContain("Feb 2026");
+    expect(model.averageUnavailableReason).toMatch(/partial/i);
     expect(model.defaultSelection).toBe("2026-02");
   });
 });

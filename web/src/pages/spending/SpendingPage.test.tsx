@@ -1133,4 +1133,112 @@ describe("SpendingPage", () => {
     expect(screen.queryByTestId("monthly-income-error-state")).toBeNull();
     expect(screen.queryByTestId("spending-error-state")).toBeNull();
   });
+
+  it("shows the same 3-month average spending in cash runway, income vs spending, trend, and donut when 4 complete months exist", async () => {
+    const fourMonthsSpending = [
+      {
+        month: "2026-03",
+        currency: "EUR",
+        isComplete: true,
+        total: "4145.000000",
+        categories: [{ category: "Living", amount: "4145.000000", isExceptional: false }],
+      },
+      {
+        month: "2026-02",
+        currency: "EUR",
+        isComplete: true,
+        total: "4145.000000",
+        categories: [{ category: "Living", amount: "4145.000000", isExceptional: false }],
+      },
+      {
+        month: "2026-01",
+        currency: "EUR",
+        isComplete: true,
+        total: "4145.000000",
+        categories: [{ category: "Living", amount: "4145.000000", isExceptional: false }],
+      },
+      {
+        month: "2025-12",
+        currency: "EUR",
+        isComplete: true,
+        total: "3405.000000",
+        categories: [{ category: "Living", amount: "3405.000000", isExceptional: false }],
+      },
+    ];
+    const fourMonthsIncome = [
+      {
+        month: "2026-03",
+        currency: "EUR",
+        isComplete: true,
+        total: "2000.000000",
+        sources: [{ source: "Benefit", amount: "2000.000000", isOccasional: false }],
+      },
+      {
+        month: "2026-02",
+        currency: "EUR",
+        isComplete: true,
+        total: "2000.000000",
+        sources: [{ source: "Benefit", amount: "2000.000000", isOccasional: false }],
+      },
+      {
+        month: "2026-01",
+        currency: "EUR",
+        isComplete: true,
+        total: "2000.000000",
+        sources: [{ source: "Benefit", amount: "2000.000000", isOccasional: false }],
+      },
+      {
+        month: "2025-12",
+        currency: "EUR",
+        isComplete: true,
+        total: "2000.000000",
+        sources: [{ source: "Benefit", amount: "2000.000000", isOccasional: false }],
+      },
+    ];
+
+    vi.mocked(fetch).mockImplementation((_input, init) => {
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as { query: string })
+        : null;
+      const query = body?.query ?? "";
+
+      if (query.includes("cashRunway")) {
+        return gqlResponse({
+          cashRunway: {
+            ...sampleRunway,
+            monthsUsed: ["2026-01", "2026-02", "2026-03"],
+            allSpending: {
+              averageMonthlySpending: "4145.000000",
+              runwayMonths: 11,
+              runwayYears: 0,
+              runwayRemainingMonths: 11,
+              exactMonths: "11.580000",
+            },
+            withoutExceptional: null,
+          },
+        });
+      }
+      if (query.includes("monthlySpending")) {
+        return gqlResponse({ monthlySpending: fourMonthsSpending });
+      }
+      if (query.includes("monthlyIncome")) {
+        return gqlResponse({ monthlyIncome: fourMonthsIncome });
+      }
+
+      throw new Error(`Unhandled GQL query: ${query}`);
+    });
+
+    renderSpendingPage();
+
+    const runwayCard = await screen.findByTestId("cash-runway-card");
+    const cashFlowCard = await screen.findByTestId("cash-flow-card");
+    const trendCard = await screen.findByTestId("spending-trend-card");
+    const donutCenter = await screen.findByTestId("spending-donut-center");
+
+    expect(runwayCard.textContent).toContain("€4,145.00");
+    expect(cashFlowCard.textContent).toContain("€4,145.00");
+    expect(cashFlowCard.textContent).not.toContain("€3,960");
+    expect(trendCard.textContent).toContain("€4,145.00");
+    expect(donutCenter.textContent).toContain("€4,145.00");
+  });
 });
