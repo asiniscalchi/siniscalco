@@ -164,17 +164,17 @@ describe("buildCashFlowModel", () => {
 
     // 2026-01: income = 1400.123460, spending = 2000.123460 -> From savings 600.000000
     const jan = model.months[0];
-    expect(jan.incomeTotal).toBe("1400.123460");
-    expect(jan.regularIncome).toBe("1200.123457");
-    expect(jan.occasionalIncome).toBe("200.000003");
-    expect(jan.netAll).toEqual({
+    expect(jan.income?.total).toBe("1400.123460");
+    expect(jan.income?.regular).toBe("1200.123457");
+    expect(jan.income?.occasional).toBe("200.000003");
+    expect(jan.net?.all).toEqual({
       kind: "from_savings",
       signedMicros: -600_000_000n,
       magnitudeMicros: 600_000_000n,
       magnitude: "600.000000",
       currency: "EUR",
     });
-    expect(jan.netRegularOnly).toEqual({
+    expect(jan.net?.regularOnly).toEqual({
       kind: "from_savings",
       signedMicros: -800_000_003n,
       magnitudeMicros: 800_000_003n,
@@ -182,25 +182,25 @@ describe("buildCashFlowModel", () => {
       currency: "EUR",
     });
     // Sources sorted largest first
-    expect(jan.sources.map((s) => s.source)).toEqual([
+    expect(jan.income?.sources.map((s) => s.source)).toEqual([
       "Unemployment benefit",
       "Family",
       "Dividends",
     ]);
-    expect(jan.sources[1].isOccasional).toBe(true);
+    expect(jan.income?.sources[1].isOccasional).toBe(true);
 
     // 2026-02: income = 2700 (1200 reg + 1500 occ), spending = 2000
     // All income -> Put aside 700, Regular only -> From savings 800
     const feb = model.months[1];
-    expect(feb.netAll?.kind).toBe("put_aside");
-    expect(feb.netAll?.magnitude).toBe("700.000000");
-    expect(feb.netRegularOnly?.kind).toBe("from_savings");
-    expect(feb.netRegularOnly?.magnitude).toBe("800.000000");
+    expect(feb.net?.all.kind).toBe("put_aside");
+    expect(feb.net?.all.magnitude).toBe("700.000000");
+    expect(feb.net?.regularOnly.kind).toBe("from_savings");
+    expect(feb.net?.regularOnly.magnitude).toBe("800.000000");
 
     // 2026-03: income = 1500, spending = 1500 -> Even 0
     const mar = model.months[2];
-    expect(mar.netAll?.kind).toBe("even");
-    expect(mar.netAll?.magnitude).toBe("0.000000");
+    expect(mar.net?.all.kind).toBe("even");
+    expect(mar.net?.all.magnitude).toBe("0.000000");
   });
 
   it("opens on the average of complete paired months and separates all-income vs regular-only so a gift does not look reliable", () => {
@@ -245,12 +245,12 @@ describe("buildCashFlowModel", () => {
     expect(model.average!.spendingTotal).toBe("2000.000000");
 
     // Counting all income: Put aside €200/mo
-    expect(model.average!.netAll.kind).toBe("put_aside");
-    expect(model.average!.netAll.magnitude).toBe("200.000000");
+    expect(model.average!.net.all.kind).toBe("put_aside");
+    expect(model.average!.net.all.magnitude).toBe("200.000000");
 
     // Counting regular income only: From savings €800/mo!
-    expect(model.average!.netRegularOnly.kind).toBe("from_savings");
-    expect(model.average!.netRegularOnly.magnitude).toBe("800.000000");
+    expect(model.average!.net.regularOnly.kind).toBe("from_savings");
+    expect(model.average!.net.regularOnly.magnitude).toBe("800.000000");
 
     // Averaged sources sorted largest first with occasional marked
     expect(model.average!.sources).toEqual([
@@ -300,35 +300,32 @@ describe("buildCashFlowModel", () => {
 
     // 2026-01: zero income IS loaded -> From savings 1600
     const jan = model.months.find((m) => m.month === "2026-01")!;
-    expect(jan.hasIncome).toBe(true);
-    expect(jan.hasSpending).toBe(true);
-    expect(jan.incomeTotal).toBe("0.000000");
-    expect(jan.netAll?.kind).toBe("from_savings");
-    expect(jan.netAll?.magnitude).toBe("1600.000000");
+    expect(jan.income).not.toBeNull();
+    expect(jan.spending).not.toBeNull();
+    expect(jan.income?.total).toBe("0.000000");
+    expect(jan.net?.all.kind).toBe("from_savings");
+    expect(jan.net?.all.magnitude).toBe("1600.000000");
 
     // 2026-03: missing income -> NEVER treated as 0, NO difference
     const mar = model.months.find((m) => m.month === "2026-03")!;
-    expect(mar.hasIncome).toBe(false);
-    expect(mar.hasSpending).toBe(true);
-    expect(mar.incomeTotal).toBeNull();
-    expect(mar.netAll).toBeNull();
-    expect(mar.netRegularOnly).toBeNull();
+    expect(mar.income).toBeNull();
+    expect(mar.spending).not.toBeNull();
+    expect(mar.net).toBeNull();
 
     // 2026-04: missing spending -> NO difference, income still shown
     const apr = model.months.find((m) => m.month === "2026-04")!;
-    expect(apr.hasIncome).toBe(true);
-    expect(apr.hasSpending).toBe(false);
-    expect(apr.spendingTotal).toBeNull();
-    expect(apr.incomeTotal).toBe("300.000000");
-    expect(apr.netAll).toBeNull();
-    expect(apr.sources).toHaveLength(1);
+    expect(apr.income).not.toBeNull();
+    expect(apr.spending).toBeNull();
+    expect(apr.income?.total).toBe("300.000000");
+    expect(apr.net).toBeNull();
+    expect(apr.income?.sources).toHaveLength(1);
 
     // Average uses ONLY 2026-01 and 2026-02 (both complete & paired, including zero-income 2026-01)
     expect(model.average!.monthsUsed).toEqual(["2026-01", "2026-02"]);
     expect(model.average!.incomeTotal).toBe("200.000000");
     expect(model.average!.spendingTotal).toBe("1500.000000");
-    expect(model.average!.netAll.kind).toBe("from_savings");
-    expect(model.average!.netAll.magnitude).toBe("1300.000000");
+    expect(model.average!.net.all.kind).toBe("from_savings");
+    expect(model.average!.net.all.magnitude).toBe("1300.000000");
   });
 
   it("marks current calendar month as partial even if both records have isComplete=true", () => {
@@ -362,8 +359,7 @@ describe("buildCashFlowModel", () => {
     );
     expect(mismatchModel.hasMultipleCurrencies).toBe(true);
     expect(mismatchModel.months[0].hasCurrencyMismatch).toBe(true);
-    expect(mismatchModel.months[0].netAll).toBeNull();
-    expect(mismatchModel.months[0].netRegularOnly).toBeNull();
+    expect(mismatchModel.months[0].net).toBeNull();
     expect(mismatchModel.average).toBeNull();
     // Both bars scaled independently to 100 in their own currency
     expect(mismatchModel.months[0].incomeDraw).toBeCloseTo(100, 5);
@@ -389,10 +385,10 @@ describe("buildCashFlowModel", () => {
     expect(crossMonthModel.hasMultipleCurrencies).toBe(true);
     expect(crossMonthModel.average).toBeNull();
     // Individual same-currency months still compute their own difference in their own currency
-    expect(crossMonthModel.months[0].netAll?.currency).toBe("EUR");
-    expect(crossMonthModel.months[0].netAll?.magnitude).toBe("500.000000");
-    expect(crossMonthModel.months[1].netAll?.currency).toBe("CHF");
-    expect(crossMonthModel.months[1].netAll?.magnitude).toBe("500.000000");
+    expect(crossMonthModel.months[0].net?.all.currency).toBe("EUR");
+    expect(crossMonthModel.months[0].net?.all.magnitude).toBe("500.000000");
+    expect(crossMonthModel.months[1].net?.all.currency).toBe("CHF");
+    expect(crossMonthModel.months[1].net?.all.magnitude).toBe("500.000000");
   });
 
   it("uses the exact same months as cash runway so average spending matches everywhere", () => {

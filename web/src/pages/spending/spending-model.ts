@@ -77,7 +77,7 @@ export function divideExact(numerator: bigint, divisor: bigint): bigint {
   return negative && rounded !== 0n ? -rounded : rounded;
 }
 
-function microsToNumber(micros: bigint): number {
+export function microsToNumber(micros: bigint): number {
   return Number(micros) / Number(SCALE_FACTOR);
 }
 
@@ -269,23 +269,23 @@ export interface SpendingModel {
   getPeriodBreakdown: (periodId: SpendingPeriodId) => PeriodBreakdown;
 }
 
-function computeStackedDrawHeights(
-  ordinaryMicros: bigint,
-  exceptionalMicros: bigint,
+export function computeStackedDrawHeights(
+  baseMicros: bigint,
+  extraMicros: bigint,
   totalMicros: bigint,
-): { ordinary: number; exceptional: number; total: number } {
+): { base: number; extra: number; total: number } {
   if (totalMicros <= 0n) {
-    return { ordinary: 0, exceptional: 0, total: 0 };
+    return { base: 0, extra: 0, total: 0 };
   }
-  if (ordinaryMicros >= 0n && exceptionalMicros >= 0n) {
-    const ordinary = microsToNumber(ordinaryMicros);
-    const exceptional = microsToNumber(exceptionalMicros);
-    return { ordinary, exceptional, total: ordinary + exceptional };
+  if (baseMicros >= 0n && extraMicros >= 0n) {
+    const base = microsToNumber(baseMicros);
+    const extra = microsToNumber(extraMicros);
+    return { base, extra, total: base + extra };
   }
   const positiveTotal = microsToNumber(totalMicros);
-  return ordinaryMicros >= 0n
-    ? { ordinary: positiveTotal, exceptional: 0, total: positiveTotal }
-    : { ordinary: 0, exceptional: positiveTotal, total: positiveTotal };
+  return baseMicros >= 0n
+    ? { base: positiveTotal, extra: 0, total: positiveTotal }
+    : { base: 0, extra: positiveTotal, total: positiveTotal };
 }
 
 function buildTrendModel(
@@ -325,8 +325,8 @@ function buildTrendModel(
       ordinary: formatExactAmount(ordinaryMicros),
       exceptionalMicros,
       exceptional: formatExactAmount(exceptionalMicros),
-      ordinaryDraw: draw.ordinary,
-      exceptionalDraw: draw.exceptional,
+      ordinaryDraw: draw.base,
+      exceptionalDraw: draw.extra,
       totalDraw: draw.total,
     };
   });

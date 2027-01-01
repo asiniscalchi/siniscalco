@@ -20,8 +20,19 @@ import { MoneyText } from "@/lib/money";
 import { useUiState } from "@/lib/ui-state";
 
 import {
-  DECIMAL_SCALE,
-  divideExact,
+  CHART_HEIGHT,
+  computeColumnTotalLayout,
+  formatColumnTotal,
+  roundedTopRectPath,
+  X_AXIS_HEIGHT_COMPACT,
+  X_AXIS_HEIGHT_WITH_PARTIAL,
+} from "./chart-layout";
+import {
+  ColumnTotalText,
+  MonthAxisTick,
+  PartialStripePattern,
+} from "./SpendingChartParts";
+import {
   formatSpendingMonth,
   formatSpendingMonthShort,
   type SpendingPeriodId,
@@ -57,18 +68,8 @@ interface ReferenceLineShapeProps {
   y2?: number;
 }
 
-const CHART_HEIGHT = 212;
-const LABEL_FONT_SIZE = 10;
-const MIN_LABEL_FONT_SIZE = 7.5;
 const LABEL_SLOT_GUTTER_PX = 6;
 const SUFFIX_SPLIT_SLOT_WIDTH = 72;
-const MICRO_UNIT_SCALE = 10n ** BigInt(DECIMAL_SCALE);
-const WHOLE_UNIT_MONEY_OPTIONS = {
-  minimumFractionDigits: 0,
-  maximumFractionDigits: 0,
-} as const;
-const X_AXIS_HEIGHT_COMPACT = 20;
-const X_AXIS_HEIGHT_WITH_PARTIAL = 36;
 const PARTIAL_PATTERN_FILL_OPACITY = 0.32;
 const PARTIAL_PATTERNS = [
   {
@@ -102,30 +103,15 @@ function PartialLegendSwatch() {
           <rect height={10.5} rx={1.5} width={10.5} x={0.75} y={0.75} />
         </clipPath>
         {PARTIAL_PATTERNS.map((pattern) => (
-          <pattern
+          <PartialStripePattern
             key={pattern.key}
-            height={4}
+            color={pattern.color}
+            fillOpacity={PARTIAL_PATTERN_FILL_OPACITY}
             id={`${idPrefix}-${pattern.key}`}
-            patternTransform="rotate(45)"
-            patternUnits="userSpaceOnUse"
-            width={4}
-          >
-            <rect
-              fill={pattern.color}
-              fillOpacity={PARTIAL_PATTERN_FILL_OPACITY}
-              height={4}
-              width={4}
-            />
-            <line
-              stroke={pattern.color}
-              strokeOpacity={pattern.strokeOpacity}
-              strokeWidth={1.3}
-              x1={0}
-              x2={0}
-              y1={0}
-              y2={4}
-            />
-          </pattern>
+            size={4}
+            strokeOpacity={pattern.strokeOpacity}
+            strokeWidth={1.3}
+          />
         ))}
       </defs>
       <g clipPath={`url(#${clipId})`}>
@@ -157,82 +143,6 @@ function PartialLegendSwatch() {
       />
     </svg>
   );
-}
-
-function formatColumnTotal(
-  totalMicros: bigint,
-  currency: string,
-  hideValues: boolean,
-): string {
-  const wholeUnits = divideExact(totalMicros, MICRO_UNIT_SCALE).toString();
-  return formatMoney(
-    wholeUnits,
-    currency,
-    hideValues,
-    WHOLE_UNIT_MONEY_OPTIONS,
-  ).text;
-}
-
-function estimateLabelEmWidth(text: string): number {
-  let width = 0;
-  for (const ch of text) {
-    if (ch === "," || ch === ".") {
-      width += 0.32;
-    } else if (ch === "-" || ch === "+" || ch === " ") {
-      width += 0.45;
-    } else if (ch >= "0" && ch <= "9") {
-      width += 0.64;
-    } else {
-      width += 0.7;
-    }
-  }
-  return width;
-}
-
-function computeTotalLabelFontSize(
-  labels: string[],
-  slotWidth: number,
-): number {
-  const shouldSplitSuffix = slotWidth < SUFFIX_SPLIT_SLOT_WIDTH;
-  let maxEm = 0;
-  for (const label of labels) {
-    const parts = label.includes(" ") ? label.split(" ") : null;
-    const lines =
-      shouldSplitSuffix && parts !== null && parts.length === 2
-        ? parts
-        : [label];
-    for (const line of lines) {
-      maxEm = Math.max(maxEm, estimateLabelEmWidth(line));
-    }
-  }
-  if (maxEm <= 0) {
-    return LABEL_FONT_SIZE;
-  }
-  const availablePx = Math.max(16, slotWidth - LABEL_SLOT_GUTTER_PX);
-  const stepped = Math.floor((availablePx / maxEm) * 2) / 2;
-  return Math.max(MIN_LABEL_FONT_SIZE, Math.min(LABEL_FONT_SIZE, stepped));
-}
-
-function roundedTopRectPath(
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  radius: number,
-): string {
-  const r = Math.min(radius, width / 2, height);
-  if (r <= 0) {
-    return `M${x},${y} h${width} v${height} h${-width} Z`;
-  }
-  return [
-    `M${x},${y + r}`,
-    `Q${x},${y} ${x + r},${y}`,
-    `L${x + width - r},${y}`,
-    `Q${x + width},${y} ${x + width},${y + r}`,
-    `L${x + width},${y + height}`,
-    `L${x},${y + height}`,
-    "Z",
-  ].join(" ");
 }
 
 export function SpendingTrendCard({
@@ -384,15 +294,15 @@ export function SpendingTrendCard({
       parentViewBox?.width && chartData.length > 0
         ? parentViewBox.width / chartData.length
         : width / 0.64;
-    const labelFontSize = computeTotalLabelFontSize(
+    const layout = computeColumnTotalLayout(
       chartData.map((d) => d.totalLabel),
       slotWidth,
+      {
+        gutterPx: LABEL_SLOT_GUTTER_PX,
+        splitStepWidth: SUFFIX_SPLIT_SLOT_WIDTH,
+        minAvailablePx: 16,
+      },
     );
-
-    // For suffix currencies like "800 CHF" in tight columns, wrap onto two lines.
-    const parts = label.includes(" ") ? label.split(" ") : null;
-    const shouldSplit =
-      parts !== null && parts.length === 2 && slotWidth < SUFFIX_SPLIT_SLOT_WIDTH;
 
     return (
       <g
@@ -406,9 +316,9 @@ export function SpendingTrendCard({
           x={x}
           y={y}
         />
-        <text
-          className="pointer-events-none select-none tabular-nums"
-          data-testid={`spending-trend-total-${payload.month}`}
+        <ColumnTotalText
+          barTopY={barTopY}
+          centerX={centerX}
           fill={
             isNegative && !hideValues
               ? "#10b981"
@@ -416,71 +326,30 @@ export function SpendingTrendCard({
                 ? "var(--foreground)"
                 : "var(--muted-foreground)"
           }
-          fontSize={labelFontSize}
-          fontWeight={isSelected ? 600 : 500}
-          paintOrder="stroke fill"
-          stroke="var(--background)"
-          strokeLinejoin="round"
-          strokeWidth={4}
-          textAnchor="middle"
-          x={centerX}
-          y={Math.max(11, barTopY - (shouldSplit ? 16 : 6))}
-        >
-          {shouldSplit ? (
-            <>
-              <tspan dy="0" x={centerX}>
-                {parts[0]}
-              </tspan>
-              <tspan dy={Math.ceil(labelFontSize + 1)} x={centerX}>
-                {parts[1]}
-              </tspan>
-            </>
-          ) : (
-            label
-          )}
-        </text>
+          fontSize={layout.fontSize}
+          isSelected={isSelected}
+          label={label}
+          shouldSplitSuffix={layout.shouldSplitSuffix}
+          testId={`spending-trend-total-${payload.month}`}
+        />
       </g>
     );
   }
 
   function renderMonthTick(props: TickRenderProps) {
-    const x = Number(props.x ?? 0);
-    const y = Number(props.y ?? 0);
     const month = props.payload?.value ?? "";
     const item = monthByKey.get(month);
-    const isSelected = selectedPeriod === month;
-    const isPartial = item?.isPartial ?? false;
 
     return (
-      <g
-        className="cursor-pointer"
-        onClick={() => onSelectPeriod(month)}
-        transform={`translate(${x},${y})`}
-      >
-        <text
-          className="select-none tabular-nums"
-          dy={14}
-          fill={isSelected ? "var(--foreground)" : "var(--muted-foreground)"}
-          fontSize={LABEL_FONT_SIZE}
-          fontWeight={isSelected ? 700 : 500}
-          textAnchor="middle"
-        >
-          {item?.axisLabel ?? formatSpendingMonth(month)}
-        </text>
-        {isPartial ? (
-          <text
-            className="select-none"
-            data-testid={`spending-trend-partial-${month}`}
-            dy={27}
-            fill="#d97706"
-            fontSize={9}
-            fontWeight={600}
-            textAnchor="middle"
-          >
-            Partial
-          </text>
-        ) : null}
-      </g>
+      <MonthAxisTick
+        axisLabel={item?.axisLabel ?? formatSpendingMonth(month)}
+        isPartial={item?.isPartial ?? false}
+        isSelected={selectedPeriod === month}
+        onSelect={() => onSelectPeriod(month)}
+        partialTestId={`spending-trend-partial-${month}`}
+        x={Number(props.x ?? 0)}
+        y={Number(props.y ?? 0)}
+      />
     );
   }
 
@@ -615,30 +484,15 @@ export function SpendingTrendCard({
             >
               <defs>
                 {PARTIAL_PATTERNS.map((pattern) => (
-                  <pattern
+                  <PartialStripePattern
                     key={pattern.id}
-                    height={6}
+                    color={pattern.color}
+                    fillOpacity={PARTIAL_PATTERN_FILL_OPACITY}
                     id={pattern.id}
-                    patternTransform="rotate(45)"
-                    patternUnits="userSpaceOnUse"
-                    width={6}
-                  >
-                    <rect
-                      fill={pattern.color}
-                      fillOpacity={PARTIAL_PATTERN_FILL_OPACITY}
-                      height={6}
-                      width={6}
-                    />
-                    <line
-                      stroke={pattern.color}
-                      strokeOpacity={pattern.strokeOpacity}
-                      strokeWidth={1.5}
-                      x1={0}
-                      x2={0}
-                      y1={0}
-                      y2={6}
-                    />
-                  </pattern>
+                    size={6}
+                    strokeOpacity={pattern.strokeOpacity}
+                    strokeWidth={1.5}
+                  />
                 ))}
                 <filter id="trend-hide-blur">
                   <feGaussianBlur stdDeviation="3" />

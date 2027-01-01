@@ -28,14 +28,26 @@ import { useUiState } from "@/lib/ui-state";
 import {
   type CashFlowDifference,
   type CashFlowModel,
+  type CashFlowMonthNet,
   type CashFlowMonthPoint,
   type CashFlowSelectionId,
   type CashFlowSourceItem,
   type SpendingLoadStatus,
 } from "./cash-flow-model";
 import {
-  DECIMAL_SCALE,
-  divideExact,
+  CHART_HEIGHT,
+  computeColumnTotalLayout,
+  formatColumnTotal,
+  roundedTopRectPath,
+  X_AXIS_HEIGHT_COMPACT,
+  X_AXIS_HEIGHT_WITH_PARTIAL,
+} from "./chart-layout";
+import {
+  ColumnTotalText,
+  MonthAxisTick,
+  PartialStripePattern,
+} from "./SpendingChartParts";
+import {
   formatSpendingMonth,
   formatSpendingMonthShort,
 } from "./spending-model";
@@ -63,36 +75,29 @@ interface TickRenderProps {
   payload?: { value?: string };
 }
 
-const CHART_HEIGHT = 212;
 const BAR_GAP = 2;
 const BAR_CATEGORY_GAP = "14%";
 const MAX_BAR_SIZE = 36;
-const LABEL_FONT_SIZE = 10;
-const MIN_LABEL_FONT_SIZE = 7.5;
 const LABEL_GUTTER_PX = 4;
 const SUFFIX_SPLIT_STEP_WIDTH = 56;
-const MICRO_UNIT_SCALE = 10n ** BigInt(DECIMAL_SCALE);
-const WHOLE_UNIT_MONEY_OPTIONS = {
-  minimumFractionDigits: 0,
-  maximumFractionDigits: 0,
-} as const;
-const X_AXIS_HEIGHT_COMPACT = 20;
-const X_AXIS_HEIGHT_WITH_PARTIAL = 36;
 const PARTIAL_PATTERN_FILL_OPACITY = 0.3;
 
 const PARTIAL_SERIES = [
   {
     key: "regular",
+    label: "Regular income",
     color: CASH_FLOW_REGULAR_INCOME_COLOR,
     strokeOpacity: 0.85,
   },
   {
     key: "occasional",
+    label: "Occasional income",
     color: CASH_FLOW_OCCASIONAL_INCOME_COLOR,
     strokeOpacity: 0.85,
   },
   {
     key: "spending",
+    label: "Spending",
     color: CASH_FLOW_SPENDING_COLOR,
     strokeOpacity: 0.85,
   },
@@ -100,100 +105,40 @@ const PARTIAL_SERIES = [
 
 type SeriesKey = (typeof PARTIAL_SERIES)[number]["key"];
 
-function formatColumnTotal(
-  totalMicros: bigint,
-  currency: string,
-  hideValues: boolean,
-): string {
-  const wholeUnits = divideExact(totalMicros, MICRO_UNIT_SCALE).toString();
-  return formatMoney(
-    wholeUnits,
-    currency,
-    hideValues,
-    WHOLE_UNIT_MONEY_OPTIONS,
-  ).text;
-}
+const SERIES_COLOR: Record<SeriesKey, string> = {
+  regular: CASH_FLOW_REGULAR_INCOME_COLOR,
+  occasional: CASH_FLOW_OCCASIONAL_INCOME_COLOR,
+  spending: CASH_FLOW_SPENDING_COLOR,
+};
 
-function estimateLabelEmWidth(text: string): number {
-  let width = 0;
-  for (const ch of text) {
-    if (ch === "," || ch === ".") {
-      width += 0.32;
-    } else if (ch === "-" || ch === "+" || ch === " ") {
-      width += 0.45;
-    } else if (ch >= "0" && ch <= "9") {
-      width += 0.64;
-    } else {
-      width += 0.7;
-    }
+const SPENDING_MISSING_COPY: Record<
+  SpendingLoadStatus,
+  {
+    aria: string;
+    badge: string;
+    detail: string;
+    table: string;
   }
-  return width;
-}
-
-function computeTotalsLayout(
-  labels: string[],
-  barWidth: number,
-  slotWidth: number,
-): { showTotals: boolean; fontSize: number; shouldSplitSuffix: boolean } {
-  const innerStep = barWidth + BAR_GAP;
-  const outerStep = Math.max(0, slotWidth - innerStep);
-  const minStep = Math.min(innerStep, outerStep);
-  const shouldSplitSuffix = minStep < SUFFIX_SPLIT_STEP_WIDTH;
-
-  let maxEm = 0;
-  for (const label of labels) {
-    const parts = label.includes(" ") ? label.split(" ") : null;
-    const lines =
-      shouldSplitSuffix && parts !== null && parts.length === 2
-        ? parts
-        : [label];
-    for (const line of lines) {
-      maxEm = Math.max(maxEm, estimateLabelEmWidth(line));
-    }
-  }
-
-  if (maxEm <= 0) {
-    return { showTotals: false, fontSize: LABEL_FONT_SIZE, shouldSplitSuffix };
-  }
-
-  const availablePx = minStep - LABEL_GUTTER_PX;
-  if (availablePx <= 0) {
-    return { showTotals: false, fontSize: LABEL_FONT_SIZE, shouldSplitSuffix };
-  }
-
-  const stepped = Math.floor((availablePx / maxEm) * 2) / 2;
-  if (stepped < MIN_LABEL_FONT_SIZE) {
-    return { showTotals: false, fontSize: LABEL_FONT_SIZE, shouldSplitSuffix };
-  }
-
-  return {
-    showTotals: true,
-    fontSize: Math.min(LABEL_FONT_SIZE, stepped),
-    shouldSplitSuffix,
-  };
-}
-
-function roundedTopRectPath(
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  radius: number,
-): string {
-  const r = Math.min(radius, width / 2, height);
-  if (r <= 0) {
-    return `M${x},${y} h${width} v${height} h${-width} Z`;
-  }
-  return [
-    `M${x},${y + r}`,
-    `Q${x},${y} ${x + r},${y}`,
-    `L${x + width - r},${y}`,
-    `Q${x + width},${y} ${x + width},${y + r}`,
-    `L${x + width},${y + height}`,
-    `L${x},${y + height}`,
-    "Z",
-  ].join(" ");
-}
+> = {
+  loading: {
+    aria: "spending is loading",
+    badge: "Loading spending…",
+    detail: "Monthly spending is loading, so no difference is shown yet.",
+    table: "Loading",
+  },
+  unavailable: {
+    aria: "spending could not be loaded",
+    badge: "Spending could not be loaded",
+    detail: "Spending could not be loaded, so no difference is shown.",
+    table: "Unavailable",
+  },
+  ready: {
+    aria: "spending not loaded",
+    badge: "Spending not loaded",
+    detail: "Spending is missing for this month, so no difference is shown.",
+    table: "Not loaded",
+  },
+};
 
 function differenceLabel(diff: CashFlowDifference): string {
   switch (diff.kind) {
@@ -233,35 +178,32 @@ function formatDifferencePhrase(
 }
 
 function formatNetSummary(
-  netRegularOnly: CashFlowDifference,
-  netAll: CashFlowDifference,
+  net: CashFlowMonthNet,
   hideValues: boolean,
   perMonth = false,
 ): string {
   const regularPhrase = formatDifferencePhrase(
-    netRegularOnly,
+    net.regularOnly,
     hideValues,
     perMonth,
   );
-  if (netRegularOnly.signedMicros === netAll.signedMicros) {
+  if (net.regularOnly.signedMicros === net.all.signedMicros) {
     return regularPhrase;
   }
-  return `regular income only ${regularPhrase}, all income ${formatDifferencePhrase(netAll, hideValues, perMonth)}`;
+  return `regular income only ${regularPhrase}, all income ${formatDifferencePhrase(net.all, hideValues, perMonth)}`;
 }
 
 function DifferenceSummaryRows({
-  netRegularOnly,
-  netAll,
+  net,
   hideValues,
   perMonth = false,
 }: {
-  netRegularOnly: CashFlowDifference;
-  netAll: CashFlowDifference;
+  net: CashFlowMonthNet;
   hideValues: boolean;
   perMonth?: boolean;
 }) {
   const hasSeparateAllIncome =
-    netRegularOnly.signedMicros !== netAll.signedMicros;
+    net.regularOnly.signedMicros !== net.all.signedMicros;
   const suffix = perMonth ? (
     <span className="text-xs font-normal text-muted-foreground">/mo</span>
   ) : null;
@@ -276,13 +218,13 @@ function DifferenceSummaryRows({
           {hasSeparateAllIncome ? "Regular income only" : "Difference"}
         </span>
         <span
-          className={`text-base font-semibold ${differenceToneClass(netRegularOnly, hideValues)}`}
+          className={`text-base font-semibold ${differenceToneClass(net.regularOnly, hideValues)}`}
         >
-          {differenceLabel(netRegularOnly)}{" "}
+          {differenceLabel(net.regularOnly)}{" "}
           <MoneyText
-            currency={netRegularOnly.currency}
+            currency={net.regularOnly.currency}
             hidden={hideValues}
-            value={netRegularOnly.magnitude}
+            value={net.regularOnly.magnitude}
           />
           {suffix}
         </span>
@@ -294,19 +236,68 @@ function DifferenceSummaryRows({
         >
           <span className="text-muted-foreground">All income</span>
           <span
-            className={`font-medium ${differenceToneClass(netAll, hideValues)}`}
+            className={`font-medium ${differenceToneClass(net.all, hideValues)}`}
           >
-            {differenceLabel(netAll)}{" "}
+            {differenceLabel(net.all)}{" "}
             <MoneyText
-              currency={netAll.currency}
+              currency={net.all.currency}
               hidden={hideValues}
-              value={netAll.magnitude}
+              value={net.all.magnitude}
             />
             {suffix}
           </span>
         </div>
       ) : null}
     </>
+  );
+}
+
+function IncomeSplitRow({
+  regular,
+  occasional,
+  currency,
+  hideValues,
+}: {
+  regular: string;
+  occasional: string;
+  currency: string;
+  hideValues: boolean;
+}) {
+  return (
+    <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      <span className="inline-flex items-center gap-1.5">
+        <span
+          aria-hidden="true"
+          className="inline-block h-2 w-2 shrink-0 rounded-xs"
+          style={{ backgroundColor: CASH_FLOW_REGULAR_INCOME_COLOR }}
+        />
+        <span>
+          Regular:{" "}
+          <MoneyText
+            className="font-medium text-foreground"
+            currency={currency}
+            hidden={hideValues}
+            value={regular}
+          />
+        </span>
+      </span>
+      <span className="inline-flex items-center gap-1.5">
+        <span
+          aria-hidden="true"
+          className="inline-block h-2 w-2 shrink-0 rounded-xs"
+          style={{ backgroundColor: CASH_FLOW_OCCASIONAL_INCOME_COLOR }}
+        />
+        <span>
+          Occasional:{" "}
+          <MoneyText
+            className="font-medium text-foreground"
+            currency={currency}
+            hidden={hideValues}
+            value={occasional}
+          />
+        </span>
+      </span>
+    </div>
   );
 }
 
@@ -327,30 +318,15 @@ function CashFlowPartialLegendSwatch() {
           <rect height={10.5} rx={1.5} width={10.5} x={0.75} y={0.75} />
         </clipPath>
         {PARTIAL_SERIES.map((series) => (
-          <pattern
+          <PartialStripePattern
             key={series.key}
-            height={4}
+            color={series.color}
+            fillOpacity={PARTIAL_PATTERN_FILL_OPACITY}
             id={`${idPrefix}-${series.key}`}
-            patternTransform="rotate(45)"
-            patternUnits="userSpaceOnUse"
-            width={4}
-          >
-            <rect
-              fill={series.color}
-              fillOpacity={PARTIAL_PATTERN_FILL_OPACITY}
-              height={4}
-              width={4}
-            />
-            <line
-              stroke={series.color}
-              strokeOpacity={series.strokeOpacity}
-              strokeWidth={1.3}
-              x1={0}
-              x2={0}
-              y1={0}
-              y2={4}
-            />
-          </pattern>
+            size={4}
+            strokeOpacity={series.strokeOpacity}
+            strokeWidth={1.3}
+          />
         ))}
       </defs>
       <g clipPath={`url(#${clipId})`}>
@@ -494,26 +470,20 @@ export function IncomeVsSpendingCard({
           item.month,
           index > 0 ? model.months[index - 1].month : undefined,
         ),
-        incomeTotalLabel:
-          item.hasIncome &&
-          item.incomeTotalMicros !== null &&
-          item.incomeCurrency !== null
-            ? formatColumnTotal(
-                item.incomeTotalMicros,
-                item.incomeCurrency,
-                hideValues,
-              )
-            : null,
-        spendingTotalLabel:
-          item.hasSpending &&
-          item.spendingTotalMicros !== null &&
-          item.spendingCurrency !== null
-            ? formatColumnTotal(
-                item.spendingTotalMicros,
-                item.spendingCurrency,
-                hideValues,
-              )
-            : null,
+        incomeTotalLabel: item.income
+          ? formatColumnTotal(
+              item.income.totalMicros,
+              item.income.currency,
+              hideValues,
+            )
+          : null,
+        spendingTotalLabel: item.spending
+          ? formatColumnTotal(
+              item.spending.totalMicros,
+              item.spending.currency,
+              hideValues,
+            )
+          : null,
         incomeRemainingDraw: Math.max(0.01, model.yMax - item.incomeDraw),
         spendingRemainingDraw: Math.max(0.01, model.yMax - item.spendingDraw),
       })),
@@ -542,47 +512,24 @@ export function IncomeVsSpendingCard({
     return null;
   }
 
-  const isAverageSelected =
-    selectedId === "average" && model.average !== null;
-  const selectedMonth = !isAverageSelected
-    ? (monthByKey.get(selectedId) ?? chartData[chartData.length - 1])
-    : null;
+  const missingSpendingCopy = SPENDING_MISSING_COPY[spendingStatus];
+  const activeAverage = selectedId === "average" ? model.average : null;
+  const activeMonth =
+    monthByKey.get(selectedId) ?? chartData[chartData.length - 1];
 
   function buildMonthAriaLabel(item: CashFlowChartDatum): string {
     const parts: string[] = [
       formatSpendingMonth(item.month),
       item.isPartial ? "partial month" : "complete month",
+      item.income
+        ? `income ${formatMoney(item.income.total, item.income.currency, hideValues).text}`
+        : "income not loaded",
+      item.spending
+        ? `spending ${formatMoney(item.spending.total, item.spending.currency, hideValues).text}`
+        : missingSpendingCopy.aria,
     ];
-    if (
-      item.hasIncome &&
-      item.incomeTotal !== null &&
-      item.incomeCurrency !== null
-    ) {
-      parts.push(
-        `income ${formatMoney(item.incomeTotal, item.incomeCurrency, hideValues).text}`,
-      );
-    } else {
-      parts.push("income not loaded");
-    }
-    if (
-      item.hasSpending &&
-      item.spendingTotal !== null &&
-      item.spendingCurrency !== null
-    ) {
-      parts.push(
-        `spending ${formatMoney(item.spendingTotal, item.spendingCurrency, hideValues).text}`,
-      );
-    } else {
-      parts.push(
-        spendingStatus === "loading"
-          ? "spending is loading"
-          : spendingStatus === "unavailable"
-            ? "spending could not be loaded"
-            : "spending not loaded",
-      );
-    }
-    if (item.netRegularOnly && item.netAll) {
-      parts.push(formatNetSummary(item.netRegularOnly, item.netAll, hideValues));
+    if (item.net) {
+      parts.push(formatNetSummary(item.net, hideValues));
     }
     return parts.join(", ");
   }
@@ -637,13 +584,7 @@ export function IncomeVsSpendingCard({
     const { x = 0, y = 0, width = 0, height = 0, payload } = props;
     if (!payload || width <= 0 || height <= 0) return <g />;
 
-    const color =
-      kind === "regular"
-        ? CASH_FLOW_REGULAR_INCOME_COLOR
-        : kind === "occasional"
-          ? CASH_FLOW_OCCASIONAL_INCOME_COLOR
-          : CASH_FLOW_SPENDING_COLOR;
-
+    const color = SERIES_COLOR[kind];
     const fill = payload.isPartial
       ? `url(#${idPrefix}-partial-${kind})`
       : color;
@@ -678,19 +619,17 @@ export function IncomeVsSpendingCard({
 
     const label =
       side === "income" ? payload.incomeTotalLabel : payload.spendingTotalLabel;
-    const slotWidth =
-      parentViewBox?.width && chartData.length > 0
-        ? parentViewBox.width / chartData.length
-        : width * 2 + BAR_GAP + 12;
-
-    const layout = computeTotalsLayout(allTotalLabels, width, slotWidth);
-    const centerX = x + width / 2;
-    const barTopY = y + height;
+    const slotWidth = parentViewBox?.width
+      ? parentViewBox.width / chartData.length
+      : width * 2 + BAR_GAP + 12;
+    const innerStep = width + BAR_GAP;
+    const minStep = Math.min(innerStep, Math.max(0, slotWidth - innerStep));
+    const layout = computeColumnTotalLayout(allTotalLabels, minStep, {
+      gutterPx: LABEL_GUTTER_PX,
+      splitStepWidth: SUFFIX_SPLIT_STEP_WIDTH,
+      hideWhenTooSmall: true,
+    });
     const isSelected = selectedId === payload.month;
-
-    const parts = label && label.includes(" ") ? label.split(" ") : null;
-    const shouldSplit =
-      layout.shouldSplitSuffix && parts !== null && parts.length === 2;
 
     return (
       <g
@@ -705,76 +644,35 @@ export function IncomeVsSpendingCard({
           y={y}
         />
         {layout.showTotals && label !== null ? (
-          <text
-            className="pointer-events-none select-none tabular-nums"
-            data-testid={`cash-flow-${side}-total-${payload.month}`}
+          <ColumnTotalText
+            barTopY={y + height}
+            centerX={x + width / 2}
             fill={isSelected ? "var(--foreground)" : "var(--muted-foreground)"}
             fontSize={layout.fontSize}
-            fontWeight={isSelected ? 600 : 500}
-            paintOrder="stroke fill"
-            stroke="var(--background)"
-            strokeLinejoin="round"
-            strokeWidth={4}
-            textAnchor="middle"
-            x={centerX}
-            y={Math.max(11, barTopY - (shouldSplit ? 16 : 6))}
-          >
-            {shouldSplit ? (
-              <>
-                <tspan dy="0" x={centerX}>
-                  {parts[0]}
-                </tspan>
-                <tspan dy={Math.ceil(layout.fontSize + 1)} x={centerX}>
-                  {parts[1]}
-                </tspan>
-              </>
-            ) : (
-              label
-            )}
-          </text>
+            isSelected={isSelected}
+            label={label}
+            shouldSplitSuffix={layout.shouldSplitSuffix}
+            testId={`cash-flow-${side}-total-${payload.month}`}
+          />
         ) : null}
       </g>
     );
   }
 
   function renderMonthTick(props: TickRenderProps) {
-    const x = Number(props.x ?? 0);
-    const y = Number(props.y ?? 0);
     const month = props.payload?.value ?? "";
     const item = monthByKey.get(month);
-    const isSelected = selectedId === month;
-    const isPartial = item?.isPartial ?? false;
 
     return (
-      <g
-        className="cursor-pointer"
-        onClick={() => setUserSelection(month)}
-        transform={`translate(${x},${y})`}
-      >
-        <text
-          className="select-none tabular-nums"
-          dy={14}
-          fill={isSelected ? "var(--foreground)" : "var(--muted-foreground)"}
-          fontSize={LABEL_FONT_SIZE}
-          fontWeight={isSelected ? 700 : 500}
-          textAnchor="middle"
-        >
-          {item?.axisLabel ?? formatSpendingMonth(month)}
-        </text>
-        {isPartial ? (
-          <text
-            className="select-none"
-            data-testid={`cash-flow-partial-${month}`}
-            dy={27}
-            fill="#d97706"
-            fontSize={9}
-            fontWeight={600}
-            textAnchor="middle"
-          >
-            Partial
-          </text>
-        ) : null}
-      </g>
+      <MonthAxisTick
+        axisLabel={item?.axisLabel ?? formatSpendingMonth(month)}
+        isPartial={item?.isPartial ?? false}
+        isSelected={selectedId === month}
+        onSelect={() => setUserSelection(month)}
+        partialTestId={`cash-flow-partial-${month}`}
+        x={Number(props.x ?? 0)}
+        y={Number(props.y ?? 0)}
+      />
     );
   }
 
@@ -798,33 +696,17 @@ export function IncomeVsSpendingCard({
           className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground"
           data-testid="cash-flow-legend"
         >
-          <span className="inline-flex items-center gap-1.5">
-            <span
-              aria-hidden="true"
-              className="inline-block h-2.5 w-2.5 shrink-0 rounded-xs"
-              data-color={CASH_FLOW_REGULAR_INCOME_COLOR}
-              style={{ backgroundColor: CASH_FLOW_REGULAR_INCOME_COLOR }}
-            />
-            <span>Regular income</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span
-              aria-hidden="true"
-              className="inline-block h-2.5 w-2.5 shrink-0 rounded-xs"
-              data-color={CASH_FLOW_OCCASIONAL_INCOME_COLOR}
-              style={{ backgroundColor: CASH_FLOW_OCCASIONAL_INCOME_COLOR }}
-            />
-            <span>Occasional income</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span
-              aria-hidden="true"
-              className="inline-block h-2.5 w-2.5 shrink-0 rounded-xs"
-              data-color={CASH_FLOW_SPENDING_COLOR}
-              style={{ backgroundColor: CASH_FLOW_SPENDING_COLOR }}
-            />
-            <span>Spending</span>
-          </span>
+          {PARTIAL_SERIES.map((series) => (
+            <span key={series.key} className="inline-flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className="inline-block h-2.5 w-2.5 shrink-0 rounded-xs"
+                data-color={series.color}
+                style={{ backgroundColor: series.color }}
+              />
+              <span>{series.label}</span>
+            </span>
+          ))}
           {model.hasAnyPartial ? (
             <span className="inline-flex items-center gap-1.5">
               <CashFlowPartialLegendSwatch />
@@ -833,9 +715,9 @@ export function IncomeVsSpendingCard({
           ) : null}
           {model.average ? (
             <button
-              aria-pressed={isAverageSelected}
+              aria-pressed={activeAverage !== null}
               className={`inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                isAverageSelected
+                activeAverage !== null
                   ? "bg-accent text-foreground ring-1 ring-foreground/30"
                   : "hover:text-foreground"
               }`}
@@ -876,30 +758,15 @@ export function IncomeVsSpendingCard({
             >
               <defs>
                 {PARTIAL_SERIES.map((series) => (
-                  <pattern
+                  <PartialStripePattern
                     key={series.key}
-                    height={6}
+                    color={series.color}
+                    fillOpacity={PARTIAL_PATTERN_FILL_OPACITY}
                     id={`${idPrefix}-partial-${series.key}`}
-                    patternTransform="rotate(45)"
-                    patternUnits="userSpaceOnUse"
-                    width={6}
-                  >
-                    <rect
-                      fill={series.color}
-                      fillOpacity={PARTIAL_PATTERN_FILL_OPACITY}
-                      height={6}
-                      width={6}
-                    />
-                    <line
-                      stroke={series.color}
-                      strokeOpacity={series.strokeOpacity}
-                      strokeWidth={1.5}
-                      x1={0}
-                      x2={0}
-                      y1={0}
-                      y2={6}
-                    />
-                  </pattern>
+                    size={6}
+                    strokeOpacity={series.strokeOpacity}
+                    strokeWidth={1.5}
+                  />
                 ))}
                 <filter id={`${idPrefix}-hide-blur`}>
                   <feGaussianBlur stdDeviation="3" />
@@ -984,7 +851,7 @@ export function IncomeVsSpendingCard({
           </ResponsiveContainer>
         </div>
 
-        {isAverageSelected && model.average ? (
+        {activeAverage ? (
           <div
             className="min-w-0 space-y-4 border-t border-border/60 pt-4"
             data-testid="cash-flow-detail"
@@ -994,13 +861,13 @@ export function IncomeVsSpendingCard({
                 className="text-sm font-semibold text-foreground"
                 data-testid="cash-flow-detail-title"
               >
-                Average ({model.average.monthsUsed.length} complete months)
+                Average ({activeAverage.monthsUsed.length} complete months)
               </span>
               <span
                 className="text-xs text-muted-foreground"
                 data-testid="cash-flow-average-months"
               >
-                {model.average.monthsUsed.map(formatSpendingMonth).join(", ")}
+                {activeAverage.monthsUsed.map(formatSpendingMonth).join(", ")}
               </span>
             </div>
 
@@ -1010,53 +877,21 @@ export function IncomeVsSpendingCard({
                   <span>Income</span>
                   <span className="text-sm font-semibold text-foreground">
                     <MoneyText
-                      currency={model.average.currency}
+                      currency={activeAverage.currency}
                       hidden={hideValues}
-                      value={model.average.incomeTotal}
+                      value={activeAverage.incomeTotal}
                     />
                     <span className="text-xs font-normal text-muted-foreground">
                       /mo
                     </span>
                   </span>
                 </div>
-                <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className="inline-block h-2 w-2 shrink-0 rounded-xs"
-                      style={{
-                        backgroundColor: CASH_FLOW_REGULAR_INCOME_COLOR,
-                      }}
-                    />
-                    <span>
-                      Regular:{" "}
-                      <MoneyText
-                        className="font-medium text-foreground"
-                        currency={model.average.currency}
-                        hidden={hideValues}
-                        value={model.average.regularIncome}
-                      />
-                    </span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className="inline-block h-2 w-2 shrink-0 rounded-xs"
-                      style={{
-                        backgroundColor: CASH_FLOW_OCCASIONAL_INCOME_COLOR,
-                      }}
-                    />
-                    <span>
-                      Occasional:{" "}
-                      <MoneyText
-                        className="font-medium text-foreground"
-                        currency={model.average.currency}
-                        hidden={hideValues}
-                        value={model.average.occasionalIncome}
-                      />
-                    </span>
-                  </span>
-                </div>
+                <IncomeSplitRow
+                  currency={activeAverage.currency}
+                  hideValues={hideValues}
+                  occasional={activeAverage.occasionalIncome}
+                  regular={activeAverage.regularIncome}
+                />
                 <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border/50 pt-1.5 text-xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
                     <span
@@ -1068,9 +903,9 @@ export function IncomeVsSpendingCard({
                   </span>
                   <span className="text-sm font-semibold text-foreground">
                     <MoneyText
-                      currency={model.average.currency}
+                      currency={activeAverage.currency}
                       hidden={hideValues}
-                      value={model.average.spendingTotal}
+                      value={activeAverage.spendingTotal}
                     />
                     <span className="text-xs font-normal text-muted-foreground">
                       /mo
@@ -1085,8 +920,7 @@ export function IncomeVsSpendingCard({
               >
                 <DifferenceSummaryRows
                   hideValues={hideValues}
-                  netAll={model.average.netAll}
-                  netRegularOnly={model.average.netRegularOnly}
+                  net={activeAverage.net}
                   perMonth
                 />
               </div>
@@ -1097,15 +931,15 @@ export function IncomeVsSpendingCard({
                 Income sources (monthly avg)
               </div>
               <SourcesList
-                currency={model.average.currency}
+                currency={activeAverage.currency}
                 emptyMessage="No income recorded in these months."
                 hideValues={hideValues}
                 perMonth
-                sources={model.average.sources}
+                sources={activeAverage.sources}
               />
             </div>
           </div>
-        ) : selectedMonth ? (
+        ) : (
           <div
             className="min-w-0 space-y-4 border-t border-border/60 pt-4"
             data-testid="cash-flow-detail"
@@ -1116,9 +950,9 @@ export function IncomeVsSpendingCard({
                   className="text-sm font-semibold text-foreground"
                   data-testid="cash-flow-detail-title"
                 >
-                  {formatSpendingMonth(selectedMonth.month)}
+                  {formatSpendingMonth(activeMonth.month)}
                 </span>
-                {selectedMonth.isPartial ? (
+                {activeMonth.isPartial ? (
                   <span
                     className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
                     data-testid="cash-flow-detail-partial-badge"
@@ -1127,7 +961,7 @@ export function IncomeVsSpendingCard({
                   </span>
                 ) : null}
               </div>
-              {selectedMonth.isPartial ? (
+              {activeMonth.isPartial ? (
                 <span className="text-xs text-muted-foreground">
                   Partial month · not included in average
                 </span>
@@ -1138,14 +972,12 @@ export function IncomeVsSpendingCard({
               <div className="min-w-0 space-y-1.5 rounded-lg border border-border/60 p-3">
                 <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-muted-foreground">
                   <span>Income</span>
-                  {selectedMonth.hasIncome &&
-                  selectedMonth.incomeTotal !== null &&
-                  selectedMonth.incomeCurrency !== null ? (
+                  {activeMonth.income ? (
                     <MoneyText
                       className="text-sm font-semibold text-foreground"
-                      currency={selectedMonth.incomeCurrency}
+                      currency={activeMonth.income.currency}
                       hidden={hideValues}
-                      value={selectedMonth.incomeTotal}
+                      value={activeMonth.income.total}
                     />
                   ) : (
                     <span
@@ -1157,49 +989,13 @@ export function IncomeVsSpendingCard({
                   )}
                 </div>
 
-                {selectedMonth.hasIncome &&
-                selectedMonth.incomeCurrency !== null &&
-                selectedMonth.regularIncome !== null &&
-                selectedMonth.occasionalIncome !== null &&
-                selectedMonth.sources.length > 0 ? (
-                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        aria-hidden="true"
-                        className="inline-block h-2 w-2 shrink-0 rounded-xs"
-                        style={{
-                          backgroundColor: CASH_FLOW_REGULAR_INCOME_COLOR,
-                        }}
-                      />
-                      <span>
-                        Regular:{" "}
-                        <MoneyText
-                          className="font-medium text-foreground"
-                          currency={selectedMonth.incomeCurrency}
-                          hidden={hideValues}
-                          value={selectedMonth.regularIncome}
-                        />
-                      </span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        aria-hidden="true"
-                        className="inline-block h-2 w-2 shrink-0 rounded-xs"
-                        style={{
-                          backgroundColor: CASH_FLOW_OCCASIONAL_INCOME_COLOR,
-                        }}
-                      />
-                      <span>
-                        Occasional:{" "}
-                        <MoneyText
-                          className="font-medium text-foreground"
-                          currency={selectedMonth.incomeCurrency}
-                          hidden={hideValues}
-                          value={selectedMonth.occasionalIncome}
-                        />
-                      </span>
-                    </span>
-                  </div>
+                {activeMonth.income && activeMonth.income.sources.length > 0 ? (
+                  <IncomeSplitRow
+                    currency={activeMonth.income.currency}
+                    hideValues={hideValues}
+                    occasional={activeMonth.income.occasional}
+                    regular={activeMonth.income.regular}
+                  />
                 ) : null}
 
                 <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border/50 pt-1.5 text-xs text-muted-foreground">
@@ -1211,25 +1007,19 @@ export function IncomeVsSpendingCard({
                     />
                     <span>Spending</span>
                   </span>
-                  {selectedMonth.hasSpending &&
-                  selectedMonth.spendingTotal !== null &&
-                  selectedMonth.spendingCurrency !== null ? (
+                  {activeMonth.spending ? (
                     <MoneyText
                       className="text-sm font-semibold text-foreground"
-                      currency={selectedMonth.spendingCurrency}
+                      currency={activeMonth.spending.currency}
                       hidden={hideValues}
-                      value={selectedMonth.spendingTotal}
+                      value={activeMonth.spending.total}
                     />
                   ) : (
                     <span
                       className="text-xs font-medium text-muted-foreground"
                       data-testid="cash-flow-missing-spending"
                     >
-                      {spendingStatus === "loading"
-                        ? "Loading spending…"
-                        : spendingStatus === "unavailable"
-                          ? "Spending could not be loaded"
-                          : "Spending not loaded"}
+                      {missingSpendingCopy.badge}
                     </span>
                   )}
                 </div>
@@ -1239,28 +1029,23 @@ export function IncomeVsSpendingCard({
                 className="min-w-0 space-y-2 rounded-lg border border-border/60 p-3"
                 data-testid="cash-flow-difference"
               >
-                {selectedMonth.netRegularOnly && selectedMonth.netAll ? (
+                {activeMonth.net ? (
                   <DifferenceSummaryRows
                     hideValues={hideValues}
-                    netAll={selectedMonth.netAll}
-                    netRegularOnly={selectedMonth.netRegularOnly}
+                    net={activeMonth.net}
                   />
-                ) : selectedMonth.hasCurrencyMismatch ? (
+                ) : activeMonth.hasCurrencyMismatch ? (
                   <p className="text-xs text-muted-foreground">
                     Income and spending are in different currencies, so no
                     difference is shown.
                   </p>
-                ) : !selectedMonth.hasIncome ? (
+                ) : !activeMonth.income ? (
                   <p className="text-xs text-muted-foreground">
                     Income is missing for this month, so no difference is shown.
                   </p>
                 ) : (
                   <p className="text-xs text-muted-foreground">
-                    {spendingStatus === "loading"
-                      ? "Monthly spending is loading, so no difference is shown yet."
-                      : spendingStatus === "unavailable"
-                        ? "Spending could not be loaded, so no difference is shown."
-                        : "Spending is missing for this month, so no difference is shown."}
+                    {missingSpendingCopy.detail}
                   </p>
                 )}
               </div>
@@ -1270,14 +1055,13 @@ export function IncomeVsSpendingCard({
               <div className="text-xs font-medium text-muted-foreground">
                 Income sources
               </div>
-              {selectedMonth.hasIncome &&
-              selectedMonth.incomeCurrency !== null ? (
+              {activeMonth.income ? (
                 <SourcesList
-                  currency={selectedMonth.incomeCurrency}
+                  currency={activeMonth.income.currency}
                   emptyMessage="No income recorded for this month."
                   hideValues={hideValues}
                   perMonth={false}
-                  sources={selectedMonth.sources}
+                  sources={activeMonth.income.sources}
                 />
               ) : (
                 <p className="text-xs text-muted-foreground">
@@ -1286,14 +1070,14 @@ export function IncomeVsSpendingCard({
               )}
             </div>
           </div>
-        ) : null}
+        )}
 
         <div className="sr-only">
           <table data-testid="cash-flow-table">
             <caption>
               Monthly income and spending
               {model.average
-                ? ` (average of ${model.average.monthsUsed.map(formatSpendingMonth).join(", ")}: ${formatNetSummary(model.average.netRegularOnly, model.average.netAll, hideValues, true)})`
+                ? ` (average of ${model.average.monthsUsed.map(formatSpendingMonth).join(", ")}: ${formatNetSummary(model.average.net, hideValues, true)})`
                 : ""}
             </caption>
             <thead>
@@ -1313,61 +1097,43 @@ export function IncomeVsSpendingCard({
                   <td>{formatSpendingMonth(item.month)}</td>
                   <td>{item.isPartial ? "Partial" : "Complete"}</td>
                   <td>
-                    {item.hasIncome &&
-                    item.incomeTotal !== null &&
-                    item.incomeCurrency !== null
+                    {item.income
                       ? formatMoney(
-                          item.incomeTotal,
-                          item.incomeCurrency,
+                          item.income.total,
+                          item.income.currency,
                           hideValues,
                         ).text
                       : "Not loaded"}
                   </td>
                   <td>
-                    {item.hasIncome &&
-                    item.regularIncome !== null &&
-                    item.incomeCurrency !== null
+                    {item.income
                       ? formatMoney(
-                          item.regularIncome,
-                          item.incomeCurrency,
+                          item.income.regular,
+                          item.income.currency,
                           hideValues,
                         ).text
                       : "—"}
                   </td>
                   <td>
-                    {item.hasIncome &&
-                    item.occasionalIncome !== null &&
-                    item.incomeCurrency !== null
+                    {item.income
                       ? formatMoney(
-                          item.occasionalIncome,
-                          item.incomeCurrency,
+                          item.income.occasional,
+                          item.income.currency,
                           hideValues,
                         ).text
                       : "—"}
                   </td>
                   <td>
-                    {item.hasSpending &&
-                    item.spendingTotal !== null &&
-                    item.spendingCurrency !== null
+                    {item.spending
                       ? formatMoney(
-                          item.spendingTotal,
-                          item.spendingCurrency,
+                          item.spending.total,
+                          item.spending.currency,
                           hideValues,
                         ).text
-                      : spendingStatus === "loading"
-                        ? "Loading"
-                        : spendingStatus === "unavailable"
-                          ? "Unavailable"
-                          : "Not loaded"}
+                      : missingSpendingCopy.table}
                   </td>
                   <td>
-                    {item.netRegularOnly && item.netAll
-                      ? formatNetSummary(
-                          item.netRegularOnly,
-                          item.netAll,
-                          hideValues,
-                        )
-                      : "—"}
+                    {item.net ? formatNetSummary(item.net, hideValues) : "—"}
                   </td>
                 </tr>
               ))}
