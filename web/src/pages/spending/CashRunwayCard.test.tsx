@@ -123,7 +123,8 @@ describe("CashRunwayCard", () => {
     expect(screen.getByText("Less than 1 month")).toBeTruthy();
     expect(screen.getByText("Based on 1 complete month")).toBeTruthy();
     const stale = screen.getByTestId("cash-runway-stale-months");
-    expect(stale.textContent).toContain("2026-01");
+    expect(stale.textContent).toContain("Jan 2026");
+    expect(stale.textContent).not.toContain("2026-01");
   });
 
   it("shows zero months when cash is zero", () => {
@@ -189,20 +190,23 @@ describe("CashRunwayCard", () => {
       "NON_POSITIVE_SPENDING" as const,
       /zero or negative/i,
       ["2025-11", "2025-12"],
+      "Nov 2025, Dec 2025",
     ],
     [
       "CASH_CONVERSION_UNAVAILABLE" as const,
       /cash balances could not be fully converted to EUR/i,
       ["2025-12"],
+      "Dec 2025",
     ],
     [
       "SPENDING_CONVERSION_UNAVAILABLE" as const,
       /monthly spending could not be fully converted to EUR/i,
       ["2025-10", "2025-11", "2025-12"],
+      "Oct 2025, Nov 2025, Dec 2025",
     ],
   ])(
     "shows which months were used when %s has stale months",
-    (status, expectedPattern, monthsUsed) => {
+    (status, expectedPattern, monthsUsed, expectedFormatted) => {
       renderCard({
         status,
         displayCurrency: "EUR",
@@ -217,7 +221,7 @@ describe("CashRunwayCard", () => {
       expect(screen.getByText(expectedPattern)).toBeTruthy();
       expect(screen.queryByTestId("cash-runway-main")).toBeNull();
       const stale = screen.getByTestId("cash-runway-stale-months");
-      expect(stale.textContent).toBe(`Months used: ${monthsUsed.join(", ")}`);
+      expect(stale.textContent).toBe(`Months used: ${expectedFormatted}`);
     },
   );
 

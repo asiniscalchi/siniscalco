@@ -3,6 +3,8 @@ import { type CashRunwayQuery } from "@/gql/types";
 import { MoneyText } from "@/lib/money";
 import { useUiState } from "@/lib/ui-state";
 
+import { formatSpendingMonth } from "./spending-model";
+
 type CashRunwayData = CashRunwayQuery["cashRunway"];
 type CashRunwayFigure = NonNullable<CashRunwayData["allSpending"]>;
 
@@ -63,7 +65,7 @@ export function CashRunwayCard({ runway }: { runway: CashRunwayData }) {
         className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
         data-testid="cash-runway-stale-months"
       >
-        Months used: {runway.monthsUsed.join(", ")}
+        Months used: {runway.monthsUsed.map(formatSpendingMonth).join(", ")}
       </span>
     ) : null;
 
