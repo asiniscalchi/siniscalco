@@ -16,7 +16,18 @@ pub(super) struct Write<'a> {
 impl<'a> Write<'a> {
     pub(super) async fn begin(pool: &'a SqlitePool) -> Result<Self, StorageError> {
         // Wait for the writer before taking a read snapshot that could go stale.
-        let transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+        // In sqlx 0.8.6, `begin_with` runs the custom `BEGIN` and then awaits
+        // `lock_handle()` before constructing `Transaction`; cancelling there
+        // returns the connection to the pool still holding the write lock.
+        // Spawning lets `begin_with` finish and drop (rolling back) the
+        // `Transaction` even if the caller is cancelled.
+        let pool_owned = pool.clone();
+        let transaction =
+            tokio::spawn(async move { pool_owned.begin_with("BEGIN IMMEDIATE").await })
+                .await
+                .map_err(|error| {
+                    sqlx::Error::Protocol(format!("write begin task failed: {error}"))
+                })??;
         Ok(Self { pool, transaction })
     }
 
