@@ -1250,84 +1250,86 @@ export function IncomeVsSpendingCard({
           </div>
         ) : null}
 
-        <table className="sr-only" data-testid="cash-flow-table">
-          <caption>
-            Monthly income and spending
-            {model.average
-              ? ` (average of ${model.average.monthsUsed.map(formatSpendingMonth).join(", ")}: all income ${formatDifferencePhrase(model.average.netAll, hideValues, true)}, regular income only ${formatDifferencePhrase(model.average.netRegularOnly, hideValues, true)})`
-              : ""}
-          </caption>
-          <thead>
-            <tr>
-              <th scope="col">Month</th>
-              <th scope="col">Status</th>
-              <th scope="col">Income</th>
-              <th scope="col">Regular income</th>
-              <th scope="col">Occasional income</th>
-              <th scope="col">Spending</th>
-              <th scope="col">Difference</th>
-            </tr>
-          </thead>
-          <tbody>
-            {chartData.map((item) => (
-              <tr key={item.month}>
-                <td>{formatSpendingMonth(item.month)}</td>
-                <td>{item.isPartial ? "Partial" : "Complete"}</td>
-                <td>
-                  {item.hasIncome &&
-                  item.incomeTotal !== null &&
-                  item.incomeCurrency !== null
-                    ? formatMoney(
-                        item.incomeTotal,
-                        item.incomeCurrency,
-                        hideValues,
-                      ).text
-                    : "Not loaded"}
-                </td>
-                <td>
-                  {item.hasIncome &&
-                  item.regularIncome !== null &&
-                  item.incomeCurrency !== null
-                    ? formatMoney(
-                        item.regularIncome,
-                        item.incomeCurrency,
-                        hideValues,
-                      ).text
-                    : "—"}
-                </td>
-                <td>
-                  {item.hasIncome &&
-                  item.occasionalIncome !== null &&
-                  item.incomeCurrency !== null
-                    ? formatMoney(
-                        item.occasionalIncome,
-                        item.incomeCurrency,
-                        hideValues,
-                      ).text
-                    : "—"}
-                </td>
-                <td>
-                  {item.hasSpending &&
-                  item.spendingTotal !== null &&
-                  item.spendingCurrency !== null
-                    ? formatMoney(
-                        item.spendingTotal,
-                        item.spendingCurrency,
-                        hideValues,
-                      ).text
-                    : spendingUnavailable
-                      ? "Unavailable"
-                      : "Not loaded"}
-                </td>
-                <td>
-                  {item.netAll
-                    ? formatDifferencePhrase(item.netAll, hideValues)
-                    : "—"}
-                </td>
+        <div className="sr-only">
+          <table data-testid="cash-flow-table">
+            <caption>
+              Monthly income and spending
+              {model.average
+                ? ` (average of ${model.average.monthsUsed.map(formatSpendingMonth).join(", ")}: all income ${formatDifferencePhrase(model.average.netAll, hideValues, true)}, regular income only ${formatDifferencePhrase(model.average.netRegularOnly, hideValues, true)})`
+                : ""}
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Month</th>
+                <th scope="col">Status</th>
+                <th scope="col">Income</th>
+                <th scope="col">Regular income</th>
+                <th scope="col">Occasional income</th>
+                <th scope="col">Spending</th>
+                <th scope="col">Difference</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {chartData.map((item) => (
+                <tr key={item.month}>
+                  <td>{formatSpendingMonth(item.month)}</td>
+                  <td>{item.isPartial ? "Partial" : "Complete"}</td>
+                  <td>
+                    {item.hasIncome &&
+                    item.incomeTotal !== null &&
+                    item.incomeCurrency !== null
+                      ? formatMoney(
+                          item.incomeTotal,
+                          item.incomeCurrency,
+                          hideValues,
+                        ).text
+                      : "Not loaded"}
+                  </td>
+                  <td>
+                    {item.hasIncome &&
+                    item.regularIncome !== null &&
+                    item.incomeCurrency !== null
+                      ? formatMoney(
+                          item.regularIncome,
+                          item.incomeCurrency,
+                          hideValues,
+                        ).text
+                      : "—"}
+                  </td>
+                  <td>
+                    {item.hasIncome &&
+                    item.occasionalIncome !== null &&
+                    item.incomeCurrency !== null
+                      ? formatMoney(
+                          item.occasionalIncome,
+                          item.incomeCurrency,
+                          hideValues,
+                        ).text
+                      : "—"}
+                  </td>
+                  <td>
+                    {item.hasSpending &&
+                    item.spendingTotal !== null &&
+                    item.spendingCurrency !== null
+                      ? formatMoney(
+                          item.spendingTotal,
+                          item.spendingCurrency,
+                          hideValues,
+                        ).text
+                      : spendingUnavailable
+                        ? "Unavailable"
+                        : "Not loaded"}
+                  </td>
+                  <td>
+                    {item.netAll
+                      ? formatDifferencePhrase(item.netAll, hideValues)
+                      : "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </CardContent>
     </Card>
   );

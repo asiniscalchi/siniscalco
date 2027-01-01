@@ -539,4 +539,25 @@ describe("IncomeVsSpendingCard", () => {
     expect(card.textContent).toContain("Income vs spending");
     expect(card.textContent).toContain("No monthly income recorded yet.");
   });
+
+  it("wraps the screen-reader table in an sr-only block container so the table itself does not widen the page", () => {
+    const income = [
+      makeIncome("2026-01", [
+        { source: "Unemployment benefit", amount: "1200.000000" },
+      ]),
+    ];
+    const spending = [makeSpending("2026-01", "1800.000000")];
+
+    const { container } = renderCard(income, spending);
+
+    const table = screen.getByTestId("cash-flow-table");
+    expect(table.tagName.toLowerCase()).toBe("table");
+    expect(table.classList.contains("sr-only")).toBe(false);
+    expect(container.querySelector("table.sr-only")).toBeNull();
+
+    const wrapper = table.parentElement;
+    expect(wrapper?.tagName.toLowerCase()).toBe("div");
+    expect(wrapper?.classList.contains("sr-only")).toBe(true);
+    expect(within(table).getByText("Jan 2026")).toBeTruthy();
+  });
 });
