@@ -13,6 +13,21 @@ export const MAX_TOP_DONUT_CATEGORIES = 6;
 export const MAX_AVERAGE_MONTHS = 3;
 export const COMPARISON_THRESHOLD_MICROS = 10n * SCALE_FACTOR;
 
+const SHORT_MONTH_NAMES = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
 export type SpendingMonthData = MonthlySpendingQuery["monthlySpending"][number];
 export type CashRunwayData = CashRunwayQuery["cashRunway"];
 export type SpendingPeriodId = "average" | string;
@@ -33,23 +48,18 @@ export function parseExactAmount(value: string): bigint {
   const [integerPartRaw, fractionalPartRaw = ""] = unsigned.split(".");
   const integerPart = integerPartRaw || "0";
 
-  if (!/^\d+$/.test(integerPart) || (fractionalPartRaw && !/^\d+$/.test(fractionalPartRaw))) {
+  if (
+    !/^\d+$/.test(integerPart) ||
+    (fractionalPartRaw &&
+      (fractionalPartRaw.length > DECIMAL_SCALE ||
+        !/^\d+$/.test(fractionalPartRaw)))
+  ) {
     return 0n;
   }
 
-  const integerMicros = BigInt(integerPart) * SCALE_FACTOR;
-  let fractionalMicros: bigint;
-
-  if (fractionalPartRaw.length <= DECIMAL_SCALE) {
-    const padded = fractionalPartRaw.padEnd(DECIMAL_SCALE, "0");
-    fractionalMicros = BigInt(padded);
-  } else {
-    const kept = BigInt(fractionalPartRaw.slice(0, DECIMAL_SCALE));
-    const nextDigit = Number(fractionalPartRaw[DECIMAL_SCALE]);
-    fractionalMicros = nextDigit >= 5 ? kept + 1n : kept;
-  }
-
-  const magnitude = integerMicros + fractionalMicros;
+  const magnitude =
+    BigInt(integerPart) * SCALE_FACTOR +
+    BigInt(fractionalPartRaw.padEnd(DECIMAL_SCALE, "0"));
   return isNegative ? -magnitude : magnitude;
 }
 
@@ -57,7 +67,9 @@ export function formatExactAmount(micros: bigint): string {
   const isNegative = micros < 0n;
   const abs = isNegative ? -micros : micros;
   const integerPart = abs / SCALE_FACTOR;
-  const fractionalPart = (abs % SCALE_FACTOR).toString().padStart(DECIMAL_SCALE, "0");
+  const fractionalPart = (abs % SCALE_FACTOR)
+    .toString()
+    .padStart(DECIMAL_SCALE, "0");
   const sign = isNegative && abs !== 0n ? "-" : "";
   return `${sign}${integerPart.toString()}.${fractionalPart}`;
 }
@@ -66,9 +78,6 @@ export function formatExactAmount(micros: bigint): string {
  * Exact integer division rounded MidpointAwayFromZero to match backend formatting.
  */
 export function divideExact(numerator: bigint, divisor: bigint): bigint {
-  if (divisor === 0n) {
-    return 0n;
-  }
   const negative = (numerator < 0n) !== (divisor < 0n);
   const absNum = absBigInt(numerator);
   const absDiv = absBigInt(divisor);
@@ -88,21 +97,6 @@ export function getCurrentCalendarMonth(now: Date = new Date()): string {
   return `${year}-${month}`;
 }
 
-const SHORT_MONTH_NAMES = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-] as const;
-
 export function formatSpendingMonth(month: string): string {
   const match = /^(\d{4})-(\d{2})$/.exec(month);
   if (!match) {
@@ -116,17 +110,15 @@ export function formatSpendingMonthShort(
   month: string,
   previousMonth?: string,
 ): string {
-  const match = /^(\d{4})-(\d{2})$/.exec(month);
-  if (!match) {
-    return month;
+  const formatted = formatSpendingMonth(month);
+  if (
+    formatted === month ||
+    !previousMonth ||
+    month.slice(0, 4) !== previousMonth.slice(0, 4)
+  ) {
+    return formatted;
   }
-  const shortName = SHORT_MONTH_NAMES[Number(match[2]) - 1];
-  if (!shortName) {
-    return month;
-  }
-  return !previousMonth || match[1] !== previousMonth.slice(0, 4)
-    ? `${shortName} ${match[1]}`
-    : shortName;
+  return formatted.slice(0, 3);
 }
 
 export function isMonthPartial(
@@ -140,12 +132,19 @@ export function normalizeCategoryKey(category: string): string {
   return category.trim().toLowerCase();
 }
 
+function getSingleCurrency(months: SpendingMonthData[]): string | null {
+  if (months.length === 0) {
+    return null;
+  }
+  const first = months[0].currency;
+  return months.every((m) => m.currency === first) ? first : null;
+}
+
 export function buildCategoryColorMap(
   months: SpendingMonthData[],
+  hasMultipleCurrencies: boolean = getSingleCurrency(months) === null &&
+    months.length > 0,
 ): Map<string, string> {
-  const currencies = new Set(months.map((m) => m.currency));
-  const hasMultipleCurrencies = currencies.size > 1;
-
   const totalsByKey = new Map<string, bigint>();
   const countByKey = new Map<string, number>();
 
@@ -154,8 +153,10 @@ export function buildCategoryColorMap(
       const key = normalizeCategoryKey(item.category);
       countByKey.set(key, (countByKey.get(key) ?? 0) + 1);
       if (!hasMultipleCurrencies) {
-        const prev = totalsByKey.get(key) ?? 0n;
-        totalsByKey.set(key, prev + absBigInt(parseExactAmount(item.amount)));
+        totalsByKey.set(
+          key,
+          (totalsByKey.get(key) ?? 0n) + absBigInt(parseExactAmount(item.amount)),
+        );
       }
     }
   }
@@ -177,14 +178,12 @@ export function buildCategoryColorMap(
     return a.localeCompare(b);
   });
 
-  const colorByKey = new Map<string, string>();
-  keys.forEach((key, index) => {
-    colorByKey.set(
+  return new Map(
+    keys.map((key, index) => [
       key,
       SPENDING_CATEGORY_COLORS[index % SPENDING_CATEGORY_COLORS.length],
-    );
-  });
-  return colorByKey;
+    ]),
+  );
 }
 
 export interface TrendMonthPoint {
@@ -212,9 +211,7 @@ export interface TrendAverageLine {
 export interface SpendingTrendModel {
   months: TrendMonthPoint[];
   hasMultipleCurrencies: boolean;
-  singleCurrency: string | null;
   hasAnyPartial: boolean;
-  hasAnyExceptional: boolean;
   averageLine: TrendAverageLine | null;
   yMax: number;
 }
@@ -266,7 +263,6 @@ export interface PeriodBreakdown {
   currency: string;
   totalMicros: bigint;
   total: string;
-  positiveSumMicros: bigint;
   hasNegativeCategories: boolean;
   sharesBasis: "total" | "positive_only" | "none";
   comparisonMonthCount: number;
@@ -294,33 +290,27 @@ function computeStackedDrawHeights(
   if (totalMicros <= 0n) {
     return { ordinary: 0, exceptional: 0, total: 0 };
   }
-
   if (ordinaryMicros >= 0n && exceptionalMicros >= 0n) {
     const ordinary = microsToNumber(ordinaryMicros);
     const exceptional = microsToNumber(exceptionalMicros);
     return { ordinary, exceptional, total: ordinary + exceptional };
   }
-
   const positiveTotal = microsToNumber(totalMicros);
-  if (ordinaryMicros >= 0n) {
-    return { ordinary: positiveTotal, exceptional: 0, total: positiveTotal };
-  }
-  return { ordinary: 0, exceptional: positiveTotal, total: positiveTotal };
+  return ordinaryMicros >= 0n
+    ? { ordinary: positiveTotal, exceptional: 0, total: positiveTotal }
+    : { ordinary: 0, exceptional: positiveTotal, total: positiveTotal };
 }
 
 function buildTrendModel(
   monthsChronological: SpendingMonthData[],
+  singleCurrency: string | null,
   runway: CashRunwayData | undefined,
   currentCalendarMonth: string,
 ): SpendingTrendModel {
-  const currencies = new Set(monthsChronological.map((m) => m.currency));
-  const hasMultipleCurrencies = currencies.size > 1;
-  const singleCurrency =
-    !hasMultipleCurrencies && monthsChronological.length > 0
-      ? monthsChronological[0].currency
-      : null;
+  const hasMultipleCurrencies =
+    monthsChronological.length > 0 && singleCurrency === null;
 
-  const rawPoints = monthsChronological.map((item) => {
+  const points: TrendMonthPoint[] = monthsChronological.map((item) => {
     let ordinaryMicros = 0n;
     let exceptionalMicros = 0n;
     for (const cat of item.categories) {
@@ -332,8 +322,7 @@ function buildTrendModel(
       }
     }
     const totalMicros = parseExactAmount(item.total);
-    const isPartial = isMonthPartial(item, currentCalendarMonth);
-    const rawDraw = computeStackedDrawHeights(
+    const draw = computeStackedDrawHeights(
       ordinaryMicros,
       exceptionalMicros,
       totalMicros,
@@ -342,66 +331,38 @@ function buildTrendModel(
     return {
       month: item.month,
       currency: item.currency,
-      isPartial,
+      isPartial: isMonthPartial(item, currentCalendarMonth),
       totalMicros,
       total: formatExactAmount(totalMicros),
       ordinaryMicros,
       ordinary: formatExactAmount(ordinaryMicros),
       exceptionalMicros,
       exceptional: formatExactAmount(exceptionalMicros),
-      rawDraw,
+      ordinaryDraw: draw.ordinary,
+      exceptionalDraw: draw.exceptional,
+      totalDraw: draw.total,
     };
   });
 
-  const maxDrawByCurrency = new Map<string, number>();
   if (hasMultipleCurrencies) {
-    for (const point of rawPoints) {
+    const maxDrawByCurrency = new Map<string, number>();
+    for (const point of points) {
       const prev = maxDrawByCurrency.get(point.currency) ?? 0;
-      if (point.rawDraw.total > prev) {
-        maxDrawByCurrency.set(point.currency, point.rawDraw.total);
+      if (point.totalDraw > prev) {
+        maxDrawByCurrency.set(point.currency, point.totalDraw);
       }
+    }
+    for (const point of points) {
+      const currencyMax = maxDrawByCurrency.get(point.currency) ?? 0;
+      const scale = currencyMax > 0 ? 100 / currencyMax : 0;
+      point.ordinaryDraw *= scale;
+      point.exceptionalDraw *= scale;
+      point.totalDraw *= scale;
     }
   }
 
-  const points: TrendMonthPoint[] = rawPoints.map((point) => {
-    if (!hasMultipleCurrencies) {
-      return {
-        month: point.month,
-        currency: point.currency,
-        isPartial: point.isPartial,
-        totalMicros: point.totalMicros,
-        total: point.total,
-        ordinaryMicros: point.ordinaryMicros,
-        ordinary: point.ordinary,
-        exceptionalMicros: point.exceptionalMicros,
-        exceptional: point.exceptional,
-        ordinaryDraw: point.rawDraw.ordinary,
-        exceptionalDraw: point.rawDraw.exceptional,
-        totalDraw: point.rawDraw.total,
-      };
-    }
-
-    const currencyMax = maxDrawByCurrency.get(point.currency) ?? 0;
-    const scale = currencyMax > 0 ? 100 / currencyMax : 0;
-    return {
-      month: point.month,
-      currency: point.currency,
-      isPartial: point.isPartial,
-      totalMicros: point.totalMicros,
-      total: point.total,
-      ordinaryMicros: point.ordinaryMicros,
-      ordinary: point.ordinary,
-      exceptionalMicros: point.exceptionalMicros,
-      exceptional: point.exceptional,
-      ordinaryDraw: point.rawDraw.ordinary * scale,
-      exceptionalDraw: point.rawDraw.exceptional * scale,
-      totalDraw: point.rawDraw.total * scale,
-    };
-  });
-
   let averageLine: TrendAverageLine | null = null;
   if (
-    !hasMultipleCurrencies &&
     singleCurrency !== null &&
     runway?.status === "OK" &&
     runway.allSpending &&
@@ -429,9 +390,7 @@ function buildTrendModel(
   return {
     months: points,
     hasMultipleCurrencies,
-    singleCurrency,
     hasAnyPartial: points.some((p) => p.isPartial),
-    hasAnyExceptional: points.some((p) => p.exceptionalMicros !== 0n),
     averageLine,
     yMax,
   };
@@ -501,20 +460,20 @@ function buildBreakdownFromCategories({
         ? microsToNumber(positiveSumMicros)
         : 0;
 
-  function toItem(entry: RawCategoryEntry, includeShare: boolean): BreakdownCategoryItem {
-    const color =
-      colorByKey.get(entry.key) ?? SPENDING_CATEGORY_COLORS[0];
-
-    let sharePct: number | null = null;
-    if (includeShare && shareDenominator > 0 && entry.amountMicros > 0n) {
-      sharePct = (microsToNumber(entry.amountMicros) / shareDenominator) * 100;
-    }
+  function toItem(
+    entry: RawCategoryEntry,
+    includeShare: boolean,
+  ): BreakdownCategoryItem {
+    const color = colorByKey.get(entry.key) ?? SPENDING_CATEGORY_COLORS[0];
+    const sharePct =
+      includeShare && shareDenominator > 0 && entry.amountMicros > 0n
+        ? (microsToNumber(entry.amountMicros) / shareDenominator) * 100
+        : null;
 
     let deltaMicros: bigint | null = null;
     let delta: string | null = null;
     if (comparisonBaseline !== null && comparisonMonthCount > 0) {
-      const otherAvg = comparisonBaseline.get(entry.key) ?? 0n;
-      const diff = entry.amountMicros - otherAvg;
+      const diff = entry.amountMicros - (comparisonBaseline.get(entry.key) ?? 0n);
       if (absBigInt(diff) >= COMPARISON_THRESHOLD_MICROS) {
         deltaMicros = diff;
         delta = formatExactAmount(diff);
@@ -534,7 +493,7 @@ function buildBreakdownFromCategories({
     };
   }
 
-  // Requirement 5: Show top 6 categories and group smaller ones into "Smaller categories".
+  // Show top 6 categories and group smaller ones into "Smaller categories".
   // A single leftover category (7 total) stays by its own name instead of being grouped.
   const shouldGroupSmaller = positiveRaw.length >= MAX_TOP_DONUT_CATEGORIES + 2;
   const topRaw = shouldGroupSmaller
@@ -545,7 +504,28 @@ function buildBreakdownFromCategories({
     : [];
 
   const topItems = topRaw.map((entry) => toItem(entry, true));
-  const nonPositiveItems = nonPositiveRaw.map((entry) => toItem(entry, false));
+  const nonPositiveItems = nonPositiveRaw
+    .map((entry) => toItem(entry, false))
+    .sort((a, b) => {
+      // Negative categories before zero-spend categories; zero-spend ordered by largest saving.
+      const aIsZero = a.amountMicros === 0n;
+      const bIsZero = b.amountMicros === 0n;
+      if (aIsZero !== bIsZero) {
+        return aIsZero ? 1 : -1;
+      }
+      if (!aIsZero) {
+        if (a.amountMicros !== b.amountMicros) {
+          return b.amountMicros > a.amountMicros ? 1 : -1;
+        }
+      } else {
+        const absA = absBigInt(a.deltaMicros ?? 0n);
+        const absB = absBigInt(b.deltaMicros ?? 0n);
+        if (absA !== absB) {
+          return absB > absA ? 1 : -1;
+        }
+      }
+      return a.category.localeCompare(b.category);
+    });
 
   let smallerGroup: SmallerCategoriesGroup | null = null;
   if (groupedRaw.length > 0) {
@@ -554,17 +534,15 @@ function buildBreakdownFromCategories({
       (sum, item) => sum + item.amountMicros,
       0n,
     );
-    const groupSharePct =
-      shareDenominator > 0
-        ? (microsToNumber(groupMicros) / shareDenominator) * 100
-        : null;
-
     smallerGroup = {
       label: "Smaller categories",
       color: SMALLER_CATEGORIES_COLOR,
       amountMicros: groupMicros,
       amount: formatExactAmount(groupMicros),
-      sharePct: groupSharePct,
+      sharePct:
+        shareDenominator > 0
+          ? (microsToNumber(groupMicros) / shareDenominator) * 100
+          : null,
       items: groupedItems,
     };
   }
@@ -598,7 +576,6 @@ function buildBreakdownFromCategories({
     currency,
     totalMicros,
     total: formatExactAmount(totalMicros),
-    positiveSumMicros,
     hasNegativeCategories,
     sharesBasis,
     comparisonMonthCount,
@@ -611,28 +588,39 @@ function buildBreakdownFromCategories({
 
 function selectAveragedMonths(
   monthsChronological: SpendingMonthData[],
+  byMonth: Map<string, SpendingMonthData>,
+  singleCurrency: string | null,
   runway: CashRunwayData | undefined,
   currentCalendarMonth: string,
 ): SpendingMonthData[] {
-  const byMonth = new Map(monthsChronological.map((m) => [m.month, m]));
+  if (singleCurrency === null) {
+    return [];
+  }
 
   if (runway) {
-    if (runway.monthsUsed.length === 0) {
+    if (
+      runway.monthsUsed.length === 0 ||
+      (runway.status === "OK" && runway.displayCurrency !== singleCurrency)
+    ) {
       return [];
     }
-    const matched = runway.monthsUsed
-      .map((monthKey) => byMonth.get(monthKey))
-      .filter((m): m is SpendingMonthData => m !== undefined);
+    const matched: SpendingMonthData[] = [];
+    for (const monthKey of runway.monthsUsed) {
+      const month = byMonth.get(monthKey);
+      if (!month) {
+        return [];
+      }
+      matched.push(month);
+    }
     matched.sort((a, b) => a.month.localeCompare(b.month));
     return matched;
   }
 
   // Fallback when cash runway failed or hasn't loaded: mirror backend rule
   // (up to 3 most recent complete past months).
-  const completePast = monthsChronological.filter(
-    (m) => !isMonthPartial(m, currentCalendarMonth),
-  );
-  return completePast.slice(-MAX_AVERAGE_MONTHS);
+  return monthsChronological
+    .filter((m) => !isMonthPartial(m, currentCalendarMonth))
+    .slice(-MAX_AVERAGE_MONTHS);
 }
 
 export function buildSpendingModel(
@@ -641,29 +629,34 @@ export function buildSpendingModel(
   currentCalendarMonth: string = getCurrentCalendarMonth(),
 ): SpendingModel {
   // Keep at most 6 newest months, then order chronologically (oldest left, newest right).
-  const newestFirst = [...providedMonths]
+  const monthsChronological = [...providedMonths]
     .sort((a, b) => b.month.localeCompare(a.month))
-    .slice(0, MONTHLY_SPENDING_MAX_MONTHS);
-  const monthsChronological = [...newestFirst].reverse();
+    .slice(0, MONTHLY_SPENDING_MAX_MONTHS)
+    .reverse();
 
-  const colorByKey = buildCategoryColorMap(monthsChronological);
+  const singleCurrency = getSingleCurrency(monthsChronological);
+  const hasMultipleCurrencies =
+    monthsChronological.length > 0 && singleCurrency === null;
+  const byMonth = new Map(monthsChronological.map((m) => [m.month, m]));
+  const colorByKey = buildCategoryColorMap(
+    monthsChronological,
+    hasMultipleCurrencies,
+  );
   const trend = buildTrendModel(
     monthsChronological,
+    singleCurrency,
     runway,
     currentCalendarMonth,
   );
 
   const rawAveragedMonths = selectAveragedMonths(
     monthsChronological,
+    byMonth,
+    singleCurrency,
     runway,
     currentCalendarMonth,
   );
-  const averagedCurrencies = new Set(rawAveragedMonths.map((m) => m.currency));
-  const canAverage =
-    !trend.hasMultipleCurrencies &&
-    rawAveragedMonths.length >= 2 &&
-    averagedCurrencies.size === 1;
-
+  const canAverage = rawAveragedMonths.length >= 2;
   const averagedMonths = canAverage ? rawAveragedMonths : [];
   const averagedMonthKeys = averagedMonths.map((m) => m.month);
 
@@ -681,27 +674,19 @@ export function buildSpendingModel(
   for (const month of monthsChronological) {
     periodOptions.push({
       id: month.month,
-      label: month.month,
+      label: formatSpendingMonth(month.month),
       isAverage: false,
       isPartial: isMonthPartial(month, currentCalendarMonth),
       currency: month.currency,
     });
   }
 
-  let defaultPeriod: SpendingPeriodId;
-  if (canAverage) {
-    defaultPeriod = "average";
-  } else if (
-    !trend.hasMultipleCurrencies &&
-    rawAveragedMonths.length === 1
-  ) {
-    defaultPeriod = rawAveragedMonths[0].month;
-  } else {
-    defaultPeriod =
-      monthsChronological[monthsChronological.length - 1]?.month ?? "";
-  }
+  const defaultPeriod: SpendingPeriodId = canAverage
+    ? "average"
+    : rawAveragedMonths.length === 1
+      ? rawAveragedMonths[0].month
+      : (monthsChronological[monthsChronological.length - 1]?.month ?? "");
 
-  const byMonth = new Map(monthsChronological.map((m) => [m.month, m]));
   const completeMonths = monthsChronological.filter(
     (m) => !isMonthPartial(m, currentCalendarMonth),
   );
@@ -724,7 +709,10 @@ export function buildSpendingModel(
         if (!labelByKey.has(key)) {
           labelByKey.set(key, cat.category);
         }
-        sumByKey.set(key, (sumByKey.get(key) ?? 0n) + parseExactAmount(cat.amount));
+        sumByKey.set(
+          key,
+          (sumByKey.get(key) ?? 0n) + parseExactAmount(cat.amount),
+        );
         if (cat.isExceptional) {
           exceptionalByKey.set(key, true);
         }
@@ -744,7 +732,7 @@ export function buildSpendingModel(
     return buildBreakdownFromCategories({
       periodId: "average",
       title: `Average (${averagedMonths.length} complete months)`,
-      subtitle: averagedMonthKeys.join(", "),
+      subtitle: averagedMonthKeys.map(formatSpendingMonth).join(", "),
       isAverage: true,
       isPartial: false,
       currency,
@@ -762,6 +750,8 @@ export function buildSpendingModel(
 
     let comparisonBaseline: Map<string, bigint> | null = null;
     let comparisonMonthCount = 0;
+    const baselineLabelByKey = new Map<string, string>();
+    const baselineExceptionalByKey = new Map<string, boolean>();
 
     if (!isPartial) {
       const otherCompleteSameCurrency = completeMonths.filter(
@@ -770,9 +760,16 @@ export function buildSpendingModel(
       comparisonMonthCount = otherCompleteSameCurrency.length;
       if (comparisonMonthCount > 0) {
         const sumByKey = new Map<string, bigint>();
-        for (const other of otherCompleteSameCurrency) {
+        for (let i = otherCompleteSameCurrency.length - 1; i >= 0; i -= 1) {
+          const other = otherCompleteSameCurrency[i];
           for (const cat of other.categories) {
             const key = normalizeCategoryKey(cat.category);
+            if (!baselineLabelByKey.has(key)) {
+              baselineLabelByKey.set(key, cat.category);
+            }
+            if (cat.isExceptional) {
+              baselineExceptionalByKey.set(key, true);
+            }
             sumByKey.set(
               key,
               (sumByKey.get(key) ?? 0n) + parseExactAmount(cat.amount),
@@ -794,6 +791,23 @@ export function buildSpendingModel(
       isExceptional: Boolean(cat.isExceptional),
     }));
 
+    if (comparisonBaseline !== null) {
+      const presentKeys = new Set(rawCategories.map((c) => c.key));
+      for (const [key, otherAvg] of comparisonBaseline.entries()) {
+        if (
+          !presentKeys.has(key) &&
+          absBigInt(otherAvg) >= COMPARISON_THRESHOLD_MICROS
+        ) {
+          rawCategories.push({
+            key,
+            category: baselineLabelByKey.get(key) ?? key,
+            amountMicros: 0n,
+            isExceptional: baselineExceptionalByKey.get(key) ?? false,
+          });
+        }
+      }
+    }
+
     const subtitle = isPartial
       ? "Partial month · not compared with average"
       : comparisonMonthCount > 0
@@ -804,7 +818,7 @@ export function buildSpendingModel(
 
     return buildBreakdownFromCategories({
       periodId: month.month,
-      title: month.month,
+      title: formatSpendingMonth(month.month),
       subtitle,
       isAverage: false,
       isPartial,
@@ -821,17 +835,10 @@ export function buildSpendingModel(
     if (periodId === "average" && canAverage) {
       return buildAverageBreakdown();
     }
-    const matched = byMonth.get(periodId);
-    if (matched) {
-      return buildSingleMonthBreakdown(matched);
-    }
-    if (canAverage) {
-      return buildAverageBreakdown();
-    }
-    const fallback =
-      monthsChronological[monthsChronological.length - 1] ??
-      monthsChronological[0];
-    return buildSingleMonthBreakdown(fallback);
+    const matched =
+      byMonth.get(periodId) ??
+      monthsChronological[monthsChronological.length - 1];
+    return buildSingleMonthBreakdown(matched);
   }
 
   return {

@@ -265,14 +265,15 @@ describe("buildSpendingModel - breakdown (Part B)", () => {
     const model = buildSpendingModel(months, makeRunway(), "2026-04");
     expect(model.defaultPeriod).toBe("average");
     expect(model.averagedMonthKeys).toEqual(["2026-01", "2026-02", "2026-03"]);
-    expect(model.periodOptions.map((p) => p.id)).toEqual([
-      "average",
-      "2026-01",
-      "2026-02",
-      "2026-03",
+    expect(model.periodOptions.map((p) => [p.id, p.label])).toEqual([
+      ["average", "Average (3 mo)"],
+      ["2026-01", "Jan 2026"],
+      ["2026-02", "Feb 2026"],
+      ["2026-03", "Mar 2026"],
     ]);
 
     const avg = model.getPeriodBreakdown("average");
+    expect(avg.subtitle).toBe("Jan 2026, Feb 2026, Mar 2026");
     expect(avg.total).toBe("3000.000000");
     expect(avg.topItems.map((i) => [i.category, i.amount, i.isExceptional])).toEqual([
       ["Living", "2500.000000", false],
@@ -298,6 +299,59 @@ describe("buildSpendingModel - breakdown (Part B)", () => {
     expect(model.defaultPeriod).toBe("average");
     expect(model.averagedMonthKeys).toEqual(["2026-02", "2026-03"]);
     expect(model.getPeriodBreakdown("average").total).toBe("2500.000000");
+  });
+
+  it("omits the average option and opens on the newest month when not all runway months are loaded", () => {
+    const months = [
+      makeMonth("2026-04", [makeCategory("Living", "1600.000000")], {
+        isComplete: false,
+      }),
+      makeMonth("2026-03", [makeCategory("Living", "1450.000000")]),
+      makeMonth("2026-02", [makeCategory("Living", "1300.000000")]),
+    ];
+
+    const model = buildSpendingModel(
+      months,
+      makeRunway({
+        monthsUsed: ["2026-01", "2026-02", "2026-03"],
+        allSpending: {
+          averageMonthlySpending: "2400.000000",
+          runwayMonths: 20,
+          runwayYears: 1,
+          runwayRemainingMonths: 8,
+          exactMonths: "20.000000",
+        },
+      }),
+      "2026-05",
+    );
+
+    expect(model.periodOptions.some((p) => p.isAverage)).toBe(false);
+    expect(model.averagedMonthKeys).toEqual([]);
+    expect(model.defaultPeriod).toBe("2026-04");
+    expect(model.getPeriodBreakdown("2026-04").title).toBe("Apr 2026");
+  });
+
+  it("omits the average option when runway average is in a different currency than loaded months", () => {
+    const months = [
+      makeMonth("2026-03", [makeCategory("Living", "1000.000000")], {
+        currency: "CHF",
+      }),
+      makeMonth("2026-02", [makeCategory("Living", "1000.000000")], {
+        currency: "CHF",
+      }),
+    ];
+
+    const model = buildSpendingModel(
+      months,
+      makeRunway({
+        displayCurrency: "EUR",
+        monthsUsed: ["2026-02", "2026-03"],
+      }),
+      "2026-04",
+    );
+
+    expect(model.periodOptions.some((p) => p.isAverage)).toBe(false);
+    expect(model.defaultPeriod).toBe("2026-03");
   });
 
   it("shows a single leftover category (7th) by its own name and groups 2+ leftovers into Smaller categories", () => {
@@ -422,6 +476,75 @@ describe("buildSpendingModel - breakdown (Part B)", () => {
     expect(may.isPartial).toBe(true);
     expect(may.comparisonMonthCount).toBe(0);
     expect(may.topItems[0].delta).toBeNull();
+  });
+
+  it("lists categories absent from a complete month with zero amount and delta after other items when their baseline average is relevant", () => {
+    const months = [
+      makeMonth("2026-04", [
+        makeCategory("Housing", "1000.000000"),
+        makeCategory("Refund", "-50.000000"),
+      ]),
+      makeMonth("2026-03", [
+        makeCategory("Housing", "1000.000000"),
+        makeCategory("Travel", "600.000000", true),
+        makeCategory("Clothing", "120.000000"),
+        makeCategory("Coffee", "8.000000"), // avg 4 -> below threshold 10
+      ]),
+      makeMonth("2026-02", [
+        makeCategory("Housing", "1000.000000"),
+        makeCategory("Travel", "400.000000", true),
+        makeCategory("Clothing", "80.000000"),
+      ]),
+    ];
+
+    const model = buildSpendingModel(months, undefined, "2026-05");
+    const apr = model.getPeriodBreakdown("2026-04");
+
+    // Positive categories and donut slices are unaffected
+    expect(apr.topItems.map((i) => i.category)).toEqual(["Housing"]);
+    expect(apr.donutSlices.map((s) => s.label)).toEqual(["Housing"]);
+
+    // Negative present category comes before zero-spend absent categories,
+    // which are ordered by largest absolute saving; sub-threshold Coffee is omitted.
+    expect(
+      apr.nonPositiveItems.map((i) => [
+        i.category,
+        i.amount,
+        i.delta,
+        i.isExceptional,
+        i.sharePct,
+      ]),
+    ).toEqual([
+      ["Refund", "-50.000000", "-50.000000", false, null],
+      ["Travel", "0.000000", "-500.000000", true, null],
+      ["Clothing", "0.000000", "-100.000000", false, null],
+    ]);
+
+    // Total and exact sum remain unchanged
+    const totalSum =
+      apr.topItems.reduce((s, i) => s + i.amountMicros, 0n) +
+      apr.nonPositiveItems.reduce((s, i) => s + i.amountMicros, 0n);
+    expect(totalSum).toBe(apr.totalMicros);
+  });
+
+  it("does not add absent zero-spend categories to partial months or average breakdowns", () => {
+    const months = [
+      makeMonth("2026-04", [makeCategory("Housing", "1000.000000")], {
+        isComplete: false,
+      }),
+      makeMonth("2026-03", [
+        makeCategory("Housing", "1000.000000"),
+        makeCategory("Travel", "600.000000"),
+      ]),
+      makeMonth("2026-02", [
+        makeCategory("Housing", "1000.000000"),
+        makeCategory("Travel", "400.000000"),
+      ]),
+    ];
+
+    const model = buildSpendingModel(months, undefined, "2026-05");
+    const apr = model.getPeriodBreakdown("2026-04");
+    expect(apr.nonPositiveItems).toEqual([]);
   });
 
   it("never sums, averages, or compares months in different currencies", () => {
