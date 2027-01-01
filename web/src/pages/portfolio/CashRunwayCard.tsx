@@ -98,12 +98,26 @@ export function CashRunwayCard() {
     return null;
   }
 
+  const monthCount = runway.monthsUsed.length;
+  const staleMonthsBadge =
+    runway.isStale && monthCount > 0 ? (
+      <span
+        className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+        data-testid="cash-runway-stale-months"
+      >
+        Months used: {runway.monthsUsed.join(", ")}
+      </span>
+    ) : null;
+
   const missingReason = unavailableMessage(runway);
   if (runway.status !== "OK" || !runway.allSpending) {
     return (
       <Card className="min-w-0 bg-background" data-testid="cash-runway-card">
         <CardHeader className="border-b">
-          <CardTitle>Cash runway</CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle>Cash runway</CardTitle>
+            {staleMonthsBadge}
+          </div>
         </CardHeader>
         <CardContent className="pb-5 pt-4">
           <p className="text-sm text-muted-foreground">
@@ -116,7 +130,6 @@ export function CashRunwayCard() {
 
   const { allSpending, withoutExceptional, displayCurrency, cashAmount } =
     runway;
-  const monthCount = runway.monthsUsed.length;
   const basisLabel =
     monthCount === 1
       ? "Based on 1 complete month"
@@ -129,14 +142,7 @@ export function CashRunwayCard() {
           <CardTitle>Cash runway</CardTitle>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span>{basisLabel}</span>
-            {runway.isStale && monthCount > 0 ? (
-              <span
-                className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-                data-testid="cash-runway-stale-months"
-              >
-                Months used: {runway.monthsUsed.join(", ")}
-              </span>
-            ) : null}
+            {staleMonthsBadge}
           </div>
         </div>
       </CardHeader>
