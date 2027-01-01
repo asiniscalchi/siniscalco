@@ -3,23 +3,24 @@ import { type MonthlyIncomeQuery } from "@/gql/types";
 import {
   absBigInt,
   type CashRunwayData,
-  DECIMAL_SCALE,
+  computeStackedDrawHeights,
   divideExact,
   formatExactAmount,
   formatSpendingMonth,
   getCurrentCalendarMonth,
   isMonthPartial,
+  microsToNumber,
   normalizeCategoryKey,
   parseExactAmount,
   type SpendingMonthData,
 } from "./spending-model";
 
 export const CASH_FLOW_MAX_MONTHS = 6;
-const SCALE_FACTOR_NUM = 10 ** DECIMAL_SCALE;
 
 export type IncomeMonthData = MonthlyIncomeQuery["monthlyIncome"][number];
 export type CashFlowSelectionId = "average" | string;
 export type CashFlowDifferenceKind = "from_savings" | "put_aside" | "even";
+export type SpendingLoadStatus = "ready" | "loading" | "unavailable";
 
 export interface CashFlowDifference {
   kind: CashFlowDifferenceKind;
@@ -37,25 +38,35 @@ export interface CashFlowSourceItem {
   isOccasional: boolean;
 }
 
+export interface CashFlowMonthIncome {
+  currency: string;
+  totalMicros: bigint;
+  total: string;
+  regularMicros: bigint;
+  regular: string;
+  occasionalMicros: bigint;
+  occasional: string;
+  sources: CashFlowSourceItem[];
+}
+
+export interface CashFlowMonthSpending {
+  currency: string;
+  totalMicros: bigint;
+  total: string;
+}
+
+export interface CashFlowMonthNet {
+  all: CashFlowDifference;
+  regularOnly: CashFlowDifference;
+}
+
 export interface CashFlowMonthPoint {
   month: string;
-  hasIncome: boolean;
-  hasSpending: boolean;
   isPartial: boolean;
-  incomeCurrency: string | null;
-  spendingCurrency: string | null;
+  income: CashFlowMonthIncome | null;
+  spending: CashFlowMonthSpending | null;
   hasCurrencyMismatch: boolean;
-  incomeTotalMicros: bigint | null;
-  incomeTotal: string | null;
-  regularIncomeMicros: bigint | null;
-  regularIncome: string | null;
-  occasionalIncomeMicros: bigint | null;
-  occasionalIncome: string | null;
-  spendingTotalMicros: bigint | null;
-  spendingTotal: string | null;
-  netAll: CashFlowDifference | null;
-  netRegularOnly: CashFlowDifference | null;
-  sources: CashFlowSourceItem[];
+  net: CashFlowMonthNet | null;
   regularDraw: number;
   occasionalDraw: number;
   incomeDraw: number;
@@ -65,16 +76,11 @@ export interface CashFlowMonthPoint {
 export interface CashFlowAverageSummary {
   monthsUsed: string[];
   currency: string;
-  incomeTotalMicros: bigint;
   incomeTotal: string;
-  regularIncomeMicros: bigint;
   regularIncome: string;
-  occasionalIncomeMicros: bigint;
   occasionalIncome: string;
-  spendingTotalMicros: bigint;
   spendingTotal: string;
-  netAll: CashFlowDifference;
-  netRegularOnly: CashFlowDifference;
+  net: CashFlowMonthNet;
   sources: CashFlowSourceItem[];
 }
 
@@ -86,10 +92,6 @@ export interface CashFlowModel {
   averageUnavailableReason: string | null;
   defaultSelection: CashFlowSelectionId;
   yMax: number;
-}
-
-function microsToNumber(micros: bigint): number {
-  return Number(micros) / SCALE_FACTOR_NUM;
 }
 
 function buildDifferenceFromSigned(
@@ -112,25 +114,6 @@ function buildDifferenceFromSigned(
   };
 }
 
-function computeStackedIncomeDraw(
-  regularMicros: bigint,
-  occasionalMicros: bigint,
-  totalMicros: bigint,
-): { regular: number; occasional: number; total: number } {
-  if (totalMicros <= 0n) {
-    return { regular: 0, occasional: 0, total: 0 };
-  }
-  if (regularMicros >= 0n && occasionalMicros >= 0n) {
-    const regular = microsToNumber(regularMicros);
-    const occasional = microsToNumber(occasionalMicros);
-    return { regular, occasional, total: regular + occasional };
-  }
-  const positiveTotal = microsToNumber(totalMicros);
-  return regularMicros >= 0n
-    ? { regular: positiveTotal, occasional: 0, total: positiveTotal }
-    : { regular: 0, occasional: positiveTotal, total: positiveTotal };
-}
-
 function sortSources(items: CashFlowSourceItem[]): CashFlowSourceItem[] {
   return [...items].sort((a, b) => {
     if (a.amountMicros !== b.amountMicros) {
@@ -140,24 +123,58 @@ function sortSources(items: CashFlowSourceItem[]): CashFlowSourceItem[] {
   });
 }
 
+function buildMonthIncome(income: IncomeMonthData): CashFlowMonthIncome {
+  let regularMicros = 0n;
+  let occasionalMicros = 0n;
+  const mappedSources: CashFlowSourceItem[] = income.sources.map((src) => {
+    const amt = parseExactAmount(src.amount);
+    if (src.isOccasional) {
+      occasionalMicros += amt;
+    } else {
+      regularMicros += amt;
+    }
+    return {
+      key: `${normalizeCategoryKey(src.source)}::${src.isOccasional ? "occasional" : "regular"}`,
+      source: src.source,
+      amountMicros: amt,
+      amount: formatExactAmount(amt),
+      isOccasional: src.isOccasional,
+    };
+  });
+
+  const totalMicros = parseExactAmount(income.total);
+  return {
+    currency: income.currency,
+    totalMicros,
+    total: formatExactAmount(totalMicros),
+    regularMicros,
+    regular: formatExactAmount(regularMicros),
+    occasionalMicros,
+    occasional: formatExactAmount(occasionalMicros),
+    sources: sortSources(mappedSources),
+  };
+}
+
+function buildMonthSpending(
+  spending: SpendingMonthData,
+): CashFlowMonthSpending {
+  const totalMicros = parseExactAmount(spending.total);
+  return {
+    currency: spending.currency,
+    totalMicros,
+    total: formatExactAmount(totalMicros),
+  };
+}
+
 function buildAverageSummary(
-  completePairedMonths: CashFlowMonthPoint[],
-): CashFlowAverageSummary | null {
-  if (completePairedMonths.length < 2) {
-    return null;
-  }
-
-  const currency = completePairedMonths[0].incomeCurrency;
-  if (
-    currency === null ||
-    !completePairedMonths.every(
-      (m) => m.incomeCurrency === currency && m.spendingCurrency === currency,
-    )
-  ) {
-    return null;
-  }
-
-  const count = BigInt(completePairedMonths.length);
+  pairedMonths: Array<{
+    month: string;
+    income: CashFlowMonthIncome;
+    spending: CashFlowMonthSpending;
+  }>,
+  currency: string,
+): CashFlowAverageSummary {
+  const count = BigInt(pairedMonths.length);
   let sumIncomeMicros = 0n;
   let sumRegularMicros = 0n;
   let sumOccasionalMicros = 0n;
@@ -170,14 +187,14 @@ function buildAverageSummary(
   >();
 
   // Walk newest-to-oldest for preferred source name spelling.
-  for (let i = completePairedMonths.length - 1; i >= 0; i -= 1) {
-    const month = completePairedMonths[i];
-    sumIncomeMicros += month.incomeTotalMicros!;
-    sumRegularMicros += month.regularIncomeMicros!;
-    sumOccasionalMicros += month.occasionalIncomeMicros!;
-    sumSpendingMicros += month.spendingTotalMicros!;
+  for (let i = pairedMonths.length - 1; i >= 0; i -= 1) {
+    const { income, spending } = pairedMonths[i];
+    sumIncomeMicros += income.totalMicros;
+    sumRegularMicros += income.regularMicros;
+    sumOccasionalMicros += income.occasionalMicros;
+    sumSpendingMicros += spending.totalMicros;
 
-    for (const src of month.sources) {
+    for (const src of income.sources) {
       if (!sourceMetaByKey.has(src.key)) {
         sourceMetaByKey.set(src.key, {
           source: src.source,
@@ -190,19 +207,6 @@ function buildAverageSummary(
       );
     }
   }
-
-  const incomeTotalMicros = divideExact(sumIncomeMicros, count);
-  const regularIncomeMicros = divideExact(sumRegularMicros, count);
-  const occasionalIncomeMicros = divideExact(sumOccasionalMicros, count);
-  const spendingTotalMicros = divideExact(sumSpendingMicros, count);
-  const netAll = buildDifferenceFromSigned(
-    divideExact(sumIncomeMicros - sumSpendingMicros, count),
-    currency,
-  );
-  const netRegularOnly = buildDifferenceFromSigned(
-    divideExact(sumRegularMicros - sumSpendingMicros, count),
-    currency,
-  );
 
   const averagedSources = sortSources(
     [...sourceSumByKey.entries()].map(([key, sumMicros]) => {
@@ -219,29 +223,30 @@ function buildAverageSummary(
   );
 
   return {
-    monthsUsed: completePairedMonths.map((m) => m.month),
+    monthsUsed: pairedMonths.map((m) => m.month),
     currency,
-    incomeTotalMicros,
-    incomeTotal: formatExactAmount(incomeTotalMicros),
-    regularIncomeMicros,
-    regularIncome: formatExactAmount(regularIncomeMicros),
-    occasionalIncomeMicros,
-    occasionalIncome: formatExactAmount(occasionalIncomeMicros),
-    spendingTotalMicros,
-    spendingTotal: formatExactAmount(spendingTotalMicros),
-    netAll,
-    netRegularOnly,
+    incomeTotal: formatExactAmount(divideExact(sumIncomeMicros, count)),
+    regularIncome: formatExactAmount(divideExact(sumRegularMicros, count)),
+    occasionalIncome: formatExactAmount(divideExact(sumOccasionalMicros, count)),
+    spendingTotal: formatExactAmount(divideExact(sumSpendingMicros, count)),
+    net: {
+      all: buildDifferenceFromSigned(
+        divideExact(sumIncomeMicros - sumSpendingMicros, count),
+        currency,
+      ),
+      regularOnly: buildDifferenceFromSigned(
+        divideExact(sumRegularMicros - sumSpendingMicros, count),
+        currency,
+      ),
+    },
     sources: averagedSources,
   };
 }
-
-export type SpendingLoadStatus = "ready" | "loading" | "unavailable";
 
 function buildAverageForRunwayMonths(
   runway: CashRunwayData | undefined,
   incomeByMonth: Map<string, IncomeMonthData>,
   spendingByMonth: Map<string, SpendingMonthData>,
-  pointByMonth: Map<string, CashFlowMonthPoint>,
   currentCalendarMonth: string,
   spendingStatus: SpendingLoadStatus,
 ): { average: CashFlowAverageSummary | null; reason: string | null } {
@@ -318,25 +323,26 @@ function buildAverageForRunwayMonths(
   }
 
   const currency = runway.displayCurrency;
-  const pairedPoints: CashFlowMonthPoint[] = [];
-  for (const monthKey of runwayMonths) {
-    const point = pointByMonth.get(monthKey);
-    if (
-      !point ||
-      point.incomeCurrency !== currency ||
-      point.spendingCurrency !== currency
-    ) {
-      return {
-        average: null,
-        reason:
-          "Average unavailable: currencies do not match across the runway months.",
-      };
-    }
-    pairedPoints.push(point);
+  const pairedMonths = runwayMonths.map((month) => ({
+    month,
+    income: buildMonthIncome(incomeByMonth.get(month)!),
+    spending: buildMonthSpending(spendingByMonth.get(month)!),
+  }));
+
+  if (
+    pairedMonths.some(
+      (m) => m.income.currency !== currency || m.spending.currency !== currency,
+    )
+  ) {
+    return {
+      average: null,
+      reason:
+        "Average unavailable: currencies do not match across the runway months.",
+    };
   }
 
   return {
-    average: buildAverageSummary(pairedPoints),
+    average: buildAverageSummary(pairedMonths, currency),
     reason: null,
   };
 }
@@ -360,127 +366,62 @@ export function buildCashFlowModel(
 
   const currenciesSeen = new Set<string>();
   const points: CashFlowMonthPoint[] = allMonthKeys.map((monthKey) => {
-    const income = incomeByMonth.get(monthKey);
-    const spending = spendingByMonth.get(monthKey);
+    const rawIncome = incomeByMonth.get(monthKey);
+    const rawSpending = spendingByMonth.get(monthKey);
 
-    const hasIncome = income !== undefined;
-    const hasSpending = spending !== undefined;
     const isPartial =
-      monthKey >= currentCalendarMonth ||
-      (income !== undefined && !income.isComplete) ||
-      (spending !== undefined && !spending.isComplete);
+      (rawIncome !== undefined &&
+        isMonthPartial(rawIncome, currentCalendarMonth)) ||
+      (rawSpending !== undefined &&
+        isMonthPartial(rawSpending, currentCalendarMonth));
 
-    const incomeCurrency = income?.currency ?? null;
-    const spendingCurrency = spending?.currency ?? null;
-    if (incomeCurrency) currenciesSeen.add(incomeCurrency);
-    if (spendingCurrency) currenciesSeen.add(spendingCurrency);
+    const income = rawIncome ? buildMonthIncome(rawIncome) : null;
+    const spending = rawSpending ? buildMonthSpending(rawSpending) : null;
+    if (income) currenciesSeen.add(income.currency);
+    if (spending) currenciesSeen.add(spending.currency);
+
+    const incomeDrawResult = income
+      ? computeStackedDrawHeights(
+          income.regularMicros,
+          income.occasionalMicros,
+          income.totalMicros,
+        )
+      : { base: 0, extra: 0, total: 0 };
+
+    const spendingDraw =
+      spending && spending.totalMicros > 0n
+        ? microsToNumber(spending.totalMicros)
+        : 0;
 
     const hasCurrencyMismatch =
-      hasIncome && hasSpending && incomeCurrency !== spendingCurrency;
+      income !== null &&
+      spending !== null &&
+      income.currency !== spending.currency;
 
-    let incomeTotalMicros: bigint | null = null;
-    let regularIncomeMicros: bigint | null = null;
-    let occasionalIncomeMicros: bigint | null = null;
-    let sources: CashFlowSourceItem[] = [];
-    let regularDraw = 0;
-    let occasionalDraw = 0;
-    let incomeDraw = 0;
-
-    if (income) {
-      let regSum = 0n;
-      let occSum = 0n;
-      const mappedSources: CashFlowSourceItem[] = income.sources.map((src) => {
-        const amt = parseExactAmount(src.amount);
-        if (src.isOccasional) {
-          occSum += amt;
-        } else {
-          regSum += amt;
-        }
-        return {
-          key: `${normalizeCategoryKey(src.source)}::${src.isOccasional ? "occasional" : "regular"}`,
-          source: src.source,
-          amountMicros: amt,
-          amount: formatExactAmount(amt),
-          isOccasional: Boolean(src.isOccasional),
-        };
-      });
-
-      incomeTotalMicros = parseExactAmount(income.total);
-      regularIncomeMicros = regSum;
-      occasionalIncomeMicros = occSum;
-      sources = sortSources(mappedSources);
-
-      const draw = computeStackedIncomeDraw(
-        regularIncomeMicros,
-        occasionalIncomeMicros,
-        incomeTotalMicros,
-      );
-      regularDraw = draw.regular;
-      occasionalDraw = draw.occasional;
-      incomeDraw = draw.total;
-    }
-
-    let spendingTotalMicros: bigint | null = null;
-    let spendingDraw = 0;
-    if (spending) {
-      spendingTotalMicros = parseExactAmount(spending.total);
-      spendingDraw =
-        spendingTotalMicros > 0n ? microsToNumber(spendingTotalMicros) : 0;
-    }
-
-    let netAll: CashFlowDifference | null = null;
-    let netRegularOnly: CashFlowDifference | null = null;
-    if (
-      hasIncome &&
-      hasSpending &&
-      !hasCurrencyMismatch &&
-      incomeCurrency !== null &&
-      incomeTotalMicros !== null &&
-      regularIncomeMicros !== null &&
-      spendingTotalMicros !== null
-    ) {
-      netAll = buildDifferenceFromSigned(
-        incomeTotalMicros - spendingTotalMicros,
-        incomeCurrency,
-      );
-      netRegularOnly = buildDifferenceFromSigned(
-        regularIncomeMicros - spendingTotalMicros,
-        incomeCurrency,
-      );
-    }
+    const net: CashFlowMonthNet | null =
+      income !== null && spending !== null && !hasCurrencyMismatch
+        ? {
+            all: buildDifferenceFromSigned(
+              income.totalMicros - spending.totalMicros,
+              income.currency,
+            ),
+            regularOnly: buildDifferenceFromSigned(
+              income.regularMicros - spending.totalMicros,
+              income.currency,
+            ),
+          }
+        : null;
 
     return {
       month: monthKey,
-      hasIncome,
-      hasSpending,
       isPartial,
-      incomeCurrency,
-      spendingCurrency,
+      income,
+      spending,
       hasCurrencyMismatch,
-      incomeTotalMicros,
-      incomeTotal:
-        incomeTotalMicros !== null ? formatExactAmount(incomeTotalMicros) : null,
-      regularIncomeMicros,
-      regularIncome:
-        regularIncomeMicros !== null
-          ? formatExactAmount(regularIncomeMicros)
-          : null,
-      occasionalIncomeMicros,
-      occasionalIncome:
-        occasionalIncomeMicros !== null
-          ? formatExactAmount(occasionalIncomeMicros)
-          : null,
-      spendingTotalMicros,
-      spendingTotal:
-        spendingTotalMicros !== null
-          ? formatExactAmount(spendingTotalMicros)
-          : null,
-      netAll,
-      netRegularOnly,
-      sources,
-      regularDraw,
-      occasionalDraw,
-      incomeDraw,
+      net,
+      regularDraw: incomeDrawResult.base,
+      occasionalDraw: incomeDrawResult.extra,
+      incomeDraw: incomeDrawResult.total,
       spendingDraw,
     };
   });
@@ -489,43 +430,43 @@ export function buildCashFlowModel(
   if (hasMultipleCurrencies) {
     const maxDrawByCurrency = new Map<string, number>();
     for (const point of points) {
-      if (point.incomeCurrency) {
-        const prev = maxDrawByCurrency.get(point.incomeCurrency) ?? 0;
-        if (point.incomeDraw > prev) {
-          maxDrawByCurrency.set(point.incomeCurrency, point.incomeDraw);
-        }
+      if (point.income) {
+        const prev = maxDrawByCurrency.get(point.income.currency) ?? 0;
+        maxDrawByCurrency.set(
+          point.income.currency,
+          Math.max(prev, point.incomeDraw),
+        );
       }
-      if (point.spendingCurrency) {
-        const prev = maxDrawByCurrency.get(point.spendingCurrency) ?? 0;
-        if (point.spendingDraw > prev) {
-          maxDrawByCurrency.set(point.spendingCurrency, point.spendingDraw);
-        }
+      if (point.spending) {
+        const prev = maxDrawByCurrency.get(point.spending.currency) ?? 0;
+        maxDrawByCurrency.set(
+          point.spending.currency,
+          Math.max(prev, point.spendingDraw),
+        );
       }
     }
 
     for (const point of points) {
-      if (point.incomeCurrency) {
-        const maxVal = maxDrawByCurrency.get(point.incomeCurrency) ?? 0;
+      if (point.income) {
+        const maxVal = maxDrawByCurrency.get(point.income.currency) ?? 0;
         const scale = maxVal > 0 ? 100 / maxVal : 0;
         point.regularDraw *= scale;
         point.occasionalDraw *= scale;
         point.incomeDraw *= scale;
       }
-      if (point.spendingCurrency) {
-        const maxVal = maxDrawByCurrency.get(point.spendingCurrency) ?? 0;
+      if (point.spending) {
+        const maxVal = maxDrawByCurrency.get(point.spending.currency) ?? 0;
         const scale = maxVal > 0 ? 100 / maxVal : 0;
         point.spendingDraw *= scale;
       }
     }
   }
 
-  const pointByMonth = new Map(points.map((p) => [p.month, p]));
   const { average, reason: averageUnavailableReason } =
     buildAverageForRunwayMonths(
       runway,
       incomeByMonth,
       spendingByMonth,
-      pointByMonth,
       currentCalendarMonth,
       options.spendingStatus ?? "ready",
     );
