@@ -189,6 +189,8 @@ export function SpendingTrendCard({
   }
 
   const averageLine = trend.averageLine;
+  const isCompact = chartWidth < 360;
+  const labelFontSize = isCompact ? 9 : 10;
   const averageLabelText = averageLine
     ? `Avg ${formatMoney(averageLine.amount, averageLine.currency, hideValues).text}`
     : null;
@@ -341,7 +343,7 @@ export function SpendingTrendCard({
                 ? "var(--foreground)"
                 : "var(--muted-foreground)"
           }
-          fontSize={10}
+          fontSize={labelFontSize}
           fontWeight={isSelected ? 600 : 500}
           textAnchor="middle"
           x={centerX}
@@ -382,7 +384,7 @@ export function SpendingTrendCard({
           className="select-none tabular-nums"
           dy={14}
           fill={isSelected ? "var(--foreground)" : "var(--muted-foreground)"}
-          fontSize={10}
+          fontSize={labelFontSize}
           fontWeight={isSelected ? 700 : 500}
           textAnchor="middle"
         >
