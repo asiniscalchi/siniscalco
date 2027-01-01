@@ -5763,3 +5763,41 @@ async fn oldest_transaction_edit_under_one_second() {
     }
     assert!(elapsed.as_secs_f64() < 1.0, "edit took {elapsed:?}");
 }
+
+#[tokio::test]
+async fn read_then_write_upserts_wait_for_the_active_writer() {
+    let file = NamedTempFile::new().unwrap();
+    let pool = crate::db::connect_db_file(file.path()).await.unwrap();
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("UPDATE fx_rates SET rate = rate")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+
+    // WAL readers can proceed, but a deferred transaction that reads now
+    // cannot upgrade to a writer while this connection holds the lock.
+    let upsert = || {
+        upsert_fx_rate(
+            &pool,
+            UpsertFxRateInput {
+                from_currency: Currency::Usd,
+                to_currency: Currency::Eur,
+                rate: fx_rate("0.5"),
+            },
+        )
+    };
+    let release = async {
+        tokio::time::timeout(std::time::Duration::from_secs(2), list_accounts(&pool))
+            .await
+            .expect("readers should not wait for a writer")
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        writer.commit().await.unwrap();
+    };
+    let (a, b, ()) = tokio::join!(upsert(), upsert(), release);
+    assert!(matches!(
+        (a.unwrap(), b.unwrap()),
+        (UpsertOutcome::Created, UpsertOutcome::Updated)
+            | (UpsertOutcome::Updated, UpsertOutcome::Created)
+    ));
+}
