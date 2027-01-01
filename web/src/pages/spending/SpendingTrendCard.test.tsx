@@ -600,63 +600,114 @@ describe("SpendingTrendCard", () => {
     expect(screen.queryByText(/1,800/)).toBeNull();
   });
 
-  it("hides every amount in text, attributes, and raw markup when hide values is enabled", () => {
+  it("hides every amount in text, attributes, summary, and raw markup when hide values is enabled", () => {
     window.localStorage.setItem("ui.hide_values", "true");
 
     const months = [
-      makeMonth("2026-03", [
-        makeCategory("Housing", "1450.000000"),
-        makeCategory("Taxes", "450.000000", true),
+      makeMonth("2026-05", [
+        makeCategory("Housing", "10000.420000"),
+        makeCategory("Taxes", "2345.250000", true),
       ]),
-      makeMonth("2026-02", [makeCategory("Housing", "1300.000000")]),
+      makeMonth("2026-04", [makeCategory("Housing", "18400.000000")]),
+      makeMonth("2026-03", [makeCategory("Housing", "15200.000000")]),
+      makeMonth("2026-02", [makeCategory("Housing", "13100.000000")]),
+      makeMonth("2026-01", [makeCategory("Housing", "14900.000000")]),
+      makeMonth("2025-12", [makeCategory("Housing", "16700.000000")]),
     ];
 
-    const { container } = renderTrendCard(months, {
-      selectedPeriod: "2026-03",
-      runway: makeRunway({
-        monthsUsed: ["2026-02", "2026-03"],
-        allSpending: {
-          averageMonthlySpending: "4145.016667",
-          runwayMonths: 11,
-          runwayYears: 0,
-          runwayRemainingMonths: 11,
-          exactMonths: "11.580170",
-        },
-      }),
-    });
+    vi.stubGlobal("ResizeObserver", ResizeObserverMock);
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({
+        width: 264,
+        height: 212,
+        top: 0,
+        left: 0,
+        right: 264,
+        bottom: 212,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
 
-    const html = container.innerHTML;
-    // Neither formatted nor raw/unrounded amounts may appear anywhere in DOM markup
-    for (const forbidden of [
-      "4145.016667",
-      "4145.02",
-      "4,145",
-      "4145",
-      "1,900",
-      "1900",
-      "1,450",
-      "1450",
-      "1,300",
-      "1300",
-      "450",
-    ]) {
-      expect(html).not.toContain(forbidden);
+    try {
+      const { container } = renderTrendCard(months, {
+        selectedPeriod: "2026-05",
+        runway: makeRunway({
+          monthsUsed: ["2026-03", "2026-04", "2026-05"],
+          allSpending: {
+            averageMonthlySpending: "15315.223333",
+            runwayMonths: 11,
+            runwayYears: 0,
+            runwayRemainingMonths: 11,
+            exactMonths: "11.580170",
+          },
+        }),
+      });
+
+      const html = container.innerHTML;
+      // Neither formatted, rounded whole-unit, nor raw amounts may appear anywhere in DOM markup
+      for (const forbidden of [
+        "15315.223333",
+        "15,315.22",
+        "15,315",
+        "15315",
+        "12,345.67",
+        "12,346",
+        "12346",
+        "12345",
+        "10,000.42",
+        "10,000",
+        "10000",
+        "2,345.25",
+        "2,345",
+        "2345",
+        "18,400",
+        "18400",
+        "15,200",
+        "15200",
+        "13,100",
+        "13100",
+        "14,900",
+        "14900",
+        "16,700",
+        "16700",
+      ]) {
+        expect(html).not.toContain(forbidden);
+      }
+
+      const text = container.textContent ?? "";
+      expect(text).toContain("€••••");
+
+      // Selected-month summary masks Total, Ordinary, and Exceptional
+      const summaryText =
+        screen.getByTestId("spending-trend-selected-summary").textContent ?? "";
+      expect(summaryText).toContain("Total: €••••");
+      expect(summaryText).toContain("Ordinary: €••••");
+      expect(summaryText).toContain("Exceptional: €••••");
+
+      // Column totals show masked text and do not leak digit count via font-size shrinking
+      const chartBars = screen.getByTestId("spending-trend-chart-bars");
+      const mayTotal = within(chartBars).getByTestId(
+        "spending-trend-total-2026-05",
+      );
+      expect(mayTotal.textContent).toBe("€••••");
+      expect(Number(mayTotal.getAttribute("font-size"))).toBe(10);
+
+      // Accessible attributes must also contain zero raw amounts
+      const colMay = screen.getByTestId("spending-trend-column-2026-05");
+      const ariaLabel = colMay.getAttribute("aria-label") ?? "";
+      expect(ariaLabel).not.toContain("12,345");
+      expect(ariaLabel).not.toContain("12,346");
+      expect(ariaLabel).not.toContain("10,000");
+      expect(ariaLabel).not.toContain("2,345");
+      expect(ariaLabel).toContain("May 2026");
+      expect(ariaLabel).toContain("€••••");
+
+      expect(chartBars.getAttribute("data-hidden")).toBe("true");
+    } finally {
+      rectSpy.mockRestore();
+      vi.unstubAllGlobals();
     }
-
-    const text = container.textContent ?? "";
-    expect(text).toContain("€••••");
-
-    // Accessible attributes must also contain zero raw amounts
-    const colMar = screen.getByTestId("spending-trend-column-2026-03");
-    const ariaLabel = colMar.getAttribute("aria-label") ?? "";
-    expect(ariaLabel).not.toContain("1,900");
-    expect(ariaLabel).not.toContain("1,450");
-    expect(ariaLabel).not.toContain("450");
-    expect(ariaLabel).toContain("Mar 2026");
-    expect(ariaLabel).toContain("€••••");
-
-    expect(
-      screen.getByTestId("spending-trend-chart-bars").getAttribute("data-hidden"),
-    ).toBe("true");
   });
 });
