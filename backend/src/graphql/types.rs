@@ -438,6 +438,23 @@ pub struct MonthlySpendingMonth {
 }
 
 #[derive(SimpleObject)]
+pub struct MonthlyIncomeSource {
+    pub source: String,
+    pub amount: String,
+    pub is_occasional: bool,
+}
+
+#[derive(SimpleObject)]
+pub struct MonthlyIncomeMonth {
+    pub month: String,
+    pub currency: String,
+    pub is_complete: bool,
+    pub total: String,
+    pub updated_at: String,
+    pub sources: Vec<MonthlyIncomeSource>,
+}
+
+#[derive(SimpleObject)]
 pub struct CashRunwayFigure {
     pub average_monthly_spending: String,
     pub runway_months: i64,

@@ -148,6 +148,21 @@ type FxRateSummaryItem {
 	rate: String!
 }
 
+type MonthlyIncomeMonth {
+	month: String!
+	currency: String!
+	isComplete: Boolean!
+	total: String!
+	updatedAt: String!
+	sources: [MonthlyIncomeSource!]!
+}
+
+type MonthlyIncomeSource {
+	source: String!
+	amount: String!
+	isOccasional: Boolean!
+}
+
 type MonthlySpendingCategory {
 	category: String!
 	amount: String!
@@ -250,6 +265,7 @@ type QueryRoot {
 	currencies: [String!]!
 	fxRates: FxRateSummary!
 	monthlySpending(limit: Int): [MonthlySpendingMonth!]!
+	monthlyIncome(limit: Int): [MonthlyIncomeMonth!]!
 	cashRunway: CashRunway!
 }
 
