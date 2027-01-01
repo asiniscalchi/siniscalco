@@ -62,18 +62,20 @@ pub use storage::{
     AccountBalanceRecord, AccountRecord, AccountSummaryRecord, AccountValueSummaryRecord,
     AssetPositionRecord, AssetRecord, AssetTransactionRecord, CashMovementRecord, CashRunwayFigure,
     CashRunwayRecord, CashRunwayStatus, CurrencyRecord, FxRateDetailRecord, FxRateRecord,
-    FxRateSummaryItemRecord, FxRateSummaryRecord, MonthlySpendingCategoryRecord,
-    MonthlySpendingMonthRecord, PortfolioAccountTotalRecord, PortfolioAllocationSliceRecord,
-    PortfolioCashByCurrencyRecord, PortfolioHoldingRecord, PortfolioSnapshotRecord,
-    PortfolioSummaryRecord, TodoRecord, TransferRecord,
+    FxRateSummaryItemRecord, FxRateSummaryRecord, MonthlyIncomeMonthRecord,
+    MonthlyIncomeSourceRecord, MonthlySpendingCategoryRecord, MonthlySpendingMonthRecord,
+    PortfolioAccountTotalRecord, PortfolioAllocationSliceRecord, PortfolioCashByCurrencyRecord,
+    PortfolioHoldingRecord, PortfolioSnapshotRecord, PortfolioSummaryRecord, TodoRecord,
+    TransferRecord,
 };
 
 // ── Storage: input types ─────────────────────────────────────────────────────
 
 pub use storage::{
     CreateAccountInput, CreateAssetInput, CreateAssetTransactionInput, CreateCashMovementInput,
-    CreateTodoInput, CreateTransferInput, MonthlySpendingCategoryInput, SetMonthlySpendingInput,
-    UpsertAssetPriceInput, UpsertAssetQuoteSourceInput, UpsertFxRateInput, UpsertOutcome,
+    CreateTodoInput, CreateTransferInput, MonthlyIncomeSourceInput, MonthlySpendingCategoryInput,
+    SetMonthlyIncomeInput, SetMonthlySpendingInput, UpsertAssetPriceInput,
+    UpsertAssetQuoteSourceInput, UpsertFxRateInput, UpsertOutcome,
 };
 
 // ── Storage: operations ──────────────────────────────────────────────────────
@@ -88,10 +90,11 @@ pub use storage::{
     insert_portfolio_snapshot_if_missing, list_account_balances, list_account_positions,
     list_account_summaries, list_accounts, list_all_cash_movements, list_asset_transactions,
     list_assets, list_cash_movements, list_currencies, list_fx_rate_summary, list_fx_rates,
-    list_monthly_spending, list_portfolio_snapshots, list_todos, list_transactions, list_transfers,
-    list_transfers_by_account, replace_fx_rates, set_monthly_spending, update_account,
-    update_asset, update_asset_transaction, update_todo_completed, upsert_asset_price,
-    upsert_asset_quote_source, upsert_fx_rate,
+    list_monthly_income, list_monthly_spending, list_portfolio_snapshots, list_todos,
+    list_transactions, list_transfers, list_transfers_by_account, replace_fx_rates,
+    set_monthly_income, set_monthly_spending, update_account, update_asset,
+    update_asset_transaction, update_todo_completed, upsert_asset_price, upsert_asset_quote_source,
+    upsert_fx_rate,
 };
 
 pub fn new_http_client() -> reqwest::Client {

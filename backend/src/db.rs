@@ -363,4 +363,115 @@ mod tests {
             "unexpected error: {err}"
         );
     }
+
+    #[tokio::test]
+    async fn upgrades_existing_database_to_monthly_income_migration() {
+        let pool = uninitialized_test_pool().await;
+
+        let prior_migrations: Vec<_> = MIGRATOR
+            .iter()
+            .filter(|migration| migration.version < 12)
+            .cloned()
+            .collect();
+        let prior_migrator = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Owned(prior_migrations),
+            ignore_missing: false,
+            locking: true,
+            no_tx: false,
+        };
+        prior_migrator
+            .run(&pool)
+            .await
+            .expect("prior migrations should apply");
+
+        sqlx::query(
+            "INSERT INTO accounts (name, account_type, base_currency) VALUES ('Legacy Bank', 'bank', 'EUR')",
+        )
+        .execute(&pool)
+        .await
+        .expect("pre-upgrade account insert should succeed");
+        sqlx::query(
+            "INSERT INTO monthly_spending (month, currency_code, is_complete) VALUES ('2026-01', 'EUR', 1)",
+        )
+        .execute(&pool)
+        .await
+        .expect("pre-upgrade monthly_spending insert should succeed");
+        sqlx::query(
+            "INSERT INTO monthly_spending_categories (month, category, amount, is_exceptional) VALUES ('2026-01', 'Housing', 1000000000, 0)",
+        )
+        .execute(&pool)
+        .await
+        .expect("pre-upgrade monthly_spending_categories insert should succeed");
+
+        init_db(&pool)
+            .await
+            .expect("upgrade migration should succeed");
+
+        let account_name: String = sqlx::query_scalar("SELECT name FROM accounts")
+            .fetch_one(&pool)
+            .await
+            .expect("existing account should remain after upgrade");
+        assert_eq!(account_name, "Legacy Bank");
+
+        let spending_amount: i64 = sqlx::query_scalar(
+            "SELECT amount FROM monthly_spending_categories WHERE month = '2026-01' AND category = 'Housing'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("existing monthly spending should remain after upgrade");
+        assert_eq!(spending_amount, 1_000_000_000);
+
+        let income_tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('monthly_income', 'monthly_income_sources')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("income table lookup should succeed");
+        assert_eq!(income_tables, 2);
+    }
+
+    #[tokio::test]
+    async fn monthly_income_tables_enforce_constraints() {
+        let pool = test_pool().await;
+
+        let err = sqlx::query(
+            "INSERT INTO monthly_income (month, currency_code, is_complete) VALUES (NULL, 'EUR', 1)",
+        )
+        .execute(&pool)
+        .await
+        .expect_err("NULL month must be rejected by monthly_income");
+        assert!(
+            err.to_string().contains("NOT NULL constraint failed"),
+            "unexpected error: {err}"
+        );
+
+        sqlx::query(
+            "INSERT INTO monthly_income (month, currency_code, is_complete) VALUES ('2026-01', 'EUR', 1)",
+        )
+        .execute(&pool)
+        .await
+        .expect("valid monthly_income insert should succeed");
+
+        let err = sqlx::query(
+            "INSERT INTO monthly_income_sources (month, source, amount, is_occasional) VALUES ('2026-01', 'Bad', 1000000, 2)",
+        )
+        .execute(&pool)
+        .await
+        .expect_err("invalid is_occasional value must be rejected");
+        assert!(
+            err.to_string().contains("CHECK constraint failed"),
+            "unexpected error: {err}"
+        );
+
+        let err = sqlx::query(
+            "INSERT INTO monthly_income_sources (month, source, amount, is_occasional) VALUES ('2026-01', '   ', 1000000, 0)",
+        )
+        .execute(&pool)
+        .await
+        .expect_err("blank source must be rejected");
+        assert!(
+            err.to_string().contains("CHECK constraint failed"),
+            "unexpected error: {err}"
+        );
+    }
 }
