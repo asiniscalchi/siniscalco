@@ -37,6 +37,7 @@ mod trade_date;
 mod transaction_cash;
 mod transfer_id;
 mod transfers;
+mod write;
 
 pub use account_id::AccountId;
 pub use account_name::AccountName;

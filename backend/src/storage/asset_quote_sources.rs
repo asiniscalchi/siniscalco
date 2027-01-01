@@ -1,5 +1,6 @@
 use sqlx::SqlitePool;
 
+use super::write::{History, Write};
 use crate::storage::records::{UpsertAssetQuoteSourceInput, current_utc_timestamp};
 use crate::storage::{StorageError, UpsertOutcome};
 
@@ -8,13 +9,13 @@ pub async fn upsert_asset_quote_source(
     input: UpsertAssetQuoteSourceInput,
 ) -> Result<UpsertOutcome, StorageError> {
     let updated_at = current_utc_timestamp()?;
-    let mut transaction = pool.begin().await?;
+    let mut transaction = Write::begin(pool).await?;
 
     let existed = sqlx::query_scalar::<_, i64>(
         "SELECT EXISTS(SELECT 1 FROM asset_quote_sources WHERE asset_id = ?)",
     )
     .bind(input.asset_id.as_i64())
-    .fetch_one(&mut *transaction)
+    .fetch_one(transaction.connection())
     .await?
         != 0;
 
@@ -42,10 +43,10 @@ pub async fn upsert_asset_quote_source(
     .bind(&input.last_success_at)
     .bind(&updated_at)
     .bind(&updated_at)
-    .execute(&mut *transaction)
+    .execute(transaction.connection())
     .await?;
 
-    transaction.commit().await?;
+    transaction.commit(History::Unchanged).await?;
 
     if existed {
         Ok(UpsertOutcome::Updated)

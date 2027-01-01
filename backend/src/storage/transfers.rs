@@ -1,5 +1,6 @@
 use sqlx::{Row, SqlitePool};
 
+use super::write::{History, Write};
 use crate::storage::records::*;
 use crate::storage::{
     AccountId, Amount, Currency, StorageError, TradeDate, TransferId, current_utc_timestamp,
@@ -17,7 +18,7 @@ pub async fn create_transfer(
         ));
     }
 
-    let mut tx = pool.begin().await?;
+    let mut tx = Write::begin(pool).await?;
     let timestamp = current_utc_timestamp()?;
 
     // Insert the transfer record first to obtain its id for source_id.
@@ -41,14 +42,14 @@ pub async fn create_transfer(
     .bind(input.transfer_date.as_str())
     .bind(input.notes.as_deref())
     .bind(&timestamp)
-    .execute(&mut *tx)
+    .execute(tx.connection())
     .await?;
 
     let transfer_id = TransferId::try_from(result.last_insert_rowid())?;
 
     // Debit the source account.
     insert_cash_entry_on_connection(
-        &mut tx,
+        tx.connection(),
         input.from_account_id,
         input.from_currency,
         -input.from_amount.as_decimal(),
@@ -60,7 +61,7 @@ pub async fn create_transfer(
 
     // Credit the destination account.
     insert_cash_entry_on_connection(
-        &mut tx,
+        tx.connection(),
         input.to_account_id,
         input.to_currency,
         input.to_amount.as_decimal(),
@@ -80,12 +81,12 @@ pub async fn create_transfer(
         "#,
     )
     .bind(transfer_id.as_i64())
-    .fetch_one(&mut *tx)
+    .fetch_one(tx.connection())
     .await?;
 
     let record = map_transfer_row(row)?;
-    tx.commit().await?;
-    super::portfolio_snapshots::refresh_cash_history(pool, record.transfer_date.as_str()).await;
+    tx.commit(History::From(record.transfer_date.as_str()))
+        .await?;
     Ok(record)
 }
 
@@ -93,7 +94,7 @@ pub async fn delete_transfer(
     pool: &SqlitePool,
     transfer_id: TransferId,
 ) -> Result<(), StorageError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = Write::begin(pool).await?;
     let timestamp = current_utc_timestamp()?;
 
     let row = sqlx::query(
@@ -106,7 +107,7 @@ pub async fn delete_transfer(
         "#,
     )
     .bind(transfer_id.as_i64())
-    .fetch_optional(&mut *tx)
+    .fetch_optional(tx.connection())
     .await?
     .ok_or(StorageError::Database(sqlx::Error::RowNotFound))?;
 
@@ -114,7 +115,7 @@ pub async fn delete_transfer(
 
     // Reverse: credit the source account back.
     insert_cash_entry_on_connection(
-        &mut tx,
+        tx.connection(),
         transfer.from_account_id,
         transfer.from_currency,
         transfer.from_amount.as_decimal(),
@@ -126,7 +127,7 @@ pub async fn delete_transfer(
 
     // Reverse: debit the destination account.
     insert_cash_entry_on_connection(
-        &mut tx,
+        tx.connection(),
         transfer.to_account_id,
         transfer.to_currency,
         -transfer.to_amount.as_decimal(),
@@ -138,15 +139,15 @@ pub async fn delete_transfer(
 
     let deleted = sqlx::query("DELETE FROM account_transfers WHERE id = ?")
         .bind(transfer_id.as_i64())
-        .execute(&mut *tx)
+        .execute(tx.connection())
         .await?;
 
     if deleted.rows_affected() == 0 {
         return Err(StorageError::Database(sqlx::Error::RowNotFound));
     }
 
-    tx.commit().await?;
-    super::portfolio_snapshots::refresh_cash_history(pool, transfer.transfer_date.as_str()).await;
+    tx.commit(History::From(transfer.transfer_date.as_str()))
+        .await?;
     Ok(())
 }
 

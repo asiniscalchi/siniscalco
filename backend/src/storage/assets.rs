@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use sqlx::{Row, SqlitePool};
 
+use super::write::{History, Write};
 use crate::storage::cost_basis::load_asset_average_costs;
 use crate::storage::records::*;
 use crate::storage::{
@@ -13,7 +14,7 @@ pub async fn create_asset(
     pool: &SqlitePool,
     input: CreateAssetInput,
 ) -> Result<AssetId, StorageError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = Write::begin(pool).await?;
     let timestamp = current_utc_timestamp()?;
     let result = sqlx::query(
         r#"
@@ -28,11 +29,11 @@ pub async fn create_asset(
     .bind(input.isin.as_deref())
     .bind(&timestamp)
     .bind(&timestamp)
-    .execute(&mut *tx)
+    .execute(tx.connection())
     .await?;
 
     let id = AssetId::try_from(result.last_insert_rowid())?;
-    tx.commit().await?;
+    tx.commit(History::Unchanged).await?;
     Ok(id)
 }
 
@@ -138,7 +139,7 @@ pub async fn update_asset(
     asset_id: AssetId,
     input: CreateAssetInput,
 ) -> Result<AssetRecord, StorageError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = Write::begin(pool).await?;
     let timestamp = current_utc_timestamp()?;
     let result = sqlx::query(
         r#"
@@ -154,30 +155,30 @@ pub async fn update_asset(
     .bind(input.isin.as_deref())
     .bind(&timestamp)
     .bind(asset_id.as_i64())
-    .execute(&mut *tx)
+    .execute(tx.connection())
     .await?;
 
     if result.rows_affected() == 0 {
         return Err(StorageError::Database(sqlx::Error::RowNotFound));
     }
 
-    tx.commit().await?;
+    tx.commit(History::Unchanged).await?;
     get_asset(pool, asset_id).await
 }
 
 pub async fn delete_asset(pool: &SqlitePool, asset_id: AssetId) -> Result<(), StorageError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = Write::begin(pool).await?;
 
     let result = sqlx::query("DELETE FROM assets WHERE id = ?")
         .bind(asset_id.as_i64())
-        .execute(&mut *tx)
+        .execute(tx.connection())
         .await?;
 
     if result.rows_affected() == 0 {
         return Err(StorageError::Database(sqlx::Error::RowNotFound));
     }
 
-    tx.commit().await?;
+    tx.commit(History::Unchanged).await?;
     Ok(())
 }
 
