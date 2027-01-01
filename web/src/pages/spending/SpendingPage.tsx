@@ -1,4 +1,5 @@
 import { useQuery } from "@apollo/client/react";
+import { useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -15,12 +16,17 @@ import {
 } from "@/gql/types";
 
 import { CashRunwayCard } from "./CashRunwayCard";
-import { MonthlySpendingCard } from "./MonthlySpendingCard";
+import {
+  buildSpendingModel,
+  type SpendingPeriodId,
+} from "./spending-model";
 import {
   CASH_RUNWAY_QUERY,
   MONTHLY_SPENDING_MAX_MONTHS,
   MONTHLY_SPENDING_QUERY,
 } from "./spending-queries";
+import { SpendingBreakdownCard } from "./SpendingBreakdownCard";
+import { SpendingTrendCard } from "./SpendingTrendCard";
 
 function SpendingLoadingState({
   label,
@@ -85,6 +91,56 @@ function SpendingErrorCard({
         </Button>
       </CardFooter>
     </Card>
+  );
+}
+
+function SpendingChartsSection({
+  months,
+  runway,
+}: {
+  months: MonthlySpendingQuery["monthlySpending"];
+  runway: CashRunwayQuery["cashRunway"] | undefined;
+}) {
+  const model = useMemo(
+    () => buildSpendingModel(months, runway),
+    [months, runway],
+  );
+  const [userSelectedPeriod, setUserSelectedPeriod] =
+    useState<SpendingPeriodId | null>(null);
+
+  const validPeriodIds = useMemo(
+    () => new Set(model.periodOptions.map((option) => option.id)),
+    [model.periodOptions],
+  );
+
+  const selectedPeriod =
+    userSelectedPeriod !== null && validPeriodIds.has(userSelectedPeriod)
+      ? userSelectedPeriod
+      : model.defaultPeriod;
+
+  const breakdown = useMemo(
+    () => model.getPeriodBreakdown(selectedPeriod),
+    [model, selectedPeriod],
+  );
+
+  return (
+    <div
+      className="flex min-w-0 flex-col gap-8"
+      data-testid="monthly-spending-card"
+    >
+      <SpendingTrendCard
+        hasAverageOption={model.periodOptions.some((o) => o.isAverage)}
+        onSelectPeriod={setUserSelectedPeriod}
+        selectedPeriod={selectedPeriod}
+        trend={model.trend}
+      />
+      <SpendingBreakdownCard
+        breakdown={breakdown}
+        onSelectPeriod={setUserSelectedPeriod}
+        periodOptions={model.periodOptions}
+        selectedPeriod={selectedPeriod}
+      />
+    </div>
   );
 }
 
@@ -205,7 +261,7 @@ export function SpendingPage() {
         />
       ) : null}
       {spendingMonths && spendingMonths.length > 0 ? (
-        <MonthlySpendingCard months={spendingMonths} />
+        <SpendingChartsSection months={spendingMonths} runway={runway} />
       ) : null}
     </div>
   );
