@@ -1,0 +1,1 @@
+export { SpendingPage } from "./SpendingPage";

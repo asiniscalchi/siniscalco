@@ -241,22 +241,10 @@ export type AssetsQueryVariables = Exact<{ [key: string]: never; }>;
 
 export type AssetsQuery = { assets: Array<{ id: number, symbol: string, name: string, assetType: AssetType, quoteSymbol: string | null, isin: string | null, quoteSourceSymbol: string | null, quoteSourceProvider: string | null, quoteSourceLastSuccessAt: string | null, currentPrice: string | null, currentPriceCurrency: string | null, currentPriceAsOf: string | null, totalQuantity: string | null, avgCostBasis: string | null, avgCostBasisCurrency: string | null, previousClose: string | null, previousCloseCurrency: string | null, convertedTotalValue: string | null, convertedTotalValueCurrency: string | null, convertedTotalCostBasis: string | null, convertedTotalCostBasisCurrency: string | null }> };
 
-export type CashRunwayQueryVariables = Exact<{ [key: string]: never; }>;
-
-
-export type CashRunwayQuery = { cashRunway: { status: CashRunwayStatus, displayCurrency: string, cashAmount: string | null, monthsUsed: Array<string>, isStale: boolean, allSpending: { averageMonthlySpending: string, runwayMonths: number, runwayYears: number, runwayRemainingMonths: number, exactMonths: string } | null, withoutExceptional: { averageMonthlySpending: string, runwayMonths: number, runwayYears: number, runwayRemainingMonths: number, exactMonths: string } | null } };
-
 export type FxRatesQueryVariables = Exact<{ [key: string]: never; }>;
 
 
 export type FxRatesQuery = { fxRates: { targetCurrency: string, lastUpdated: string | null, refreshStatus: RefreshAvailability, refreshError: string | null, rates: Array<{ currency: string, rate: string }> } };
-
-export type MonthlySpendingQueryVariables = Exact<{
-  limit?: number | null | undefined;
-}>;
-
-
-export type MonthlySpendingQuery = { monthlySpending: Array<{ month: string, currency: string, isComplete: boolean, total: string, categories: Array<{ category: string, amount: string }> }> };
 
 export type PortfolioHistoryQueryVariables = Exact<{ [key: string]: never; }>;
 
@@ -267,6 +255,18 @@ export type PortfolioQueryVariables = Exact<{ [key: string]: never; }>;
 
 
 export type PortfolioQuery = { portfolio: { displayCurrency: string, totalValueStatus: SummaryStatus, totalValueAmount: string | null, gain24hAmount: string | null, totalGainAmount: string | null, fxLastUpdated: string | null, fxRefreshStatus: RefreshAvailability, fxRefreshError: string | null, allocationIsPartial: boolean, holdingsIsPartial: boolean, accountTotals: Array<{ id: number, name: string, accountType: AccountType, summaryStatus: SummaryStatus, cashTotalAmount: string | null, assetTotalAmount: string | null, totalAmount: string | null, totalCurrency: string }>, cashByCurrency: Array<{ currency: string, amount: string, convertedAmount: string | null }>, allocationTotals: Array<{ label: string, amount: string }>, holdings: Array<{ assetId: number | null, symbol: string, name: string, value: string, gain24hAmount: string | null }> } };
+
+export type CashRunwayQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type CashRunwayQuery = { cashRunway: { status: CashRunwayStatus, displayCurrency: string, cashAmount: string | null, monthsUsed: Array<string>, isStale: boolean, allSpending: { averageMonthlySpending: string, runwayMonths: number, runwayYears: number, runwayRemainingMonths: number, exactMonths: string } | null, withoutExceptional: { averageMonthlySpending: string, runwayMonths: number, runwayYears: number, runwayRemainingMonths: number, exactMonths: string } | null } };
+
+export type MonthlySpendingQueryVariables = Exact<{
+  limit?: number | null | undefined;
+}>;
+
+
+export type MonthlySpendingQuery = { monthlySpending: Array<{ month: string, currency: string, isComplete: boolean, total: string, categories: Array<{ category: string, amount: string }> }> };
 
 export type TodosQueryVariables = Exact<{ [key: string]: never; }>;
 

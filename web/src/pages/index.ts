@@ -5,4 +5,5 @@ export { AccountsListPage } from "./accounts-list";
 export { AssetsPage } from "./assets";
 export { PortfolioPage } from "./portfolio";
 export { SettingsPage } from "./settings";
+export { SpendingPage } from "./spending";
 export { TodosPage } from "./todos";

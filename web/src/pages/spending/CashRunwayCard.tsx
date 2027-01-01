@@ -1,4 +1,3 @@
-import { gql } from "@apollo/client/core";
 import { useQuery } from "@apollo/client/react";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -6,31 +5,7 @@ import { type CashRunwayQuery } from "@/gql/types";
 import { MoneyText } from "@/lib/money";
 import { useUiState } from "@/lib/ui-state";
 
-const CASH_RUNWAY_QUERY = gql`
-  query CashRunway {
-    cashRunway {
-      status
-      displayCurrency
-      cashAmount
-      monthsUsed
-      isStale
-      allSpending {
-        averageMonthlySpending
-        runwayMonths
-        runwayYears
-        runwayRemainingMonths
-        exactMonths
-      }
-      withoutExceptional {
-        averageMonthlySpending
-        runwayMonths
-        runwayYears
-        runwayRemainingMonths
-        exactMonths
-      }
-    }
-  }
-`;
+import { CASH_RUNWAY_QUERY } from "./spending-queries";
 
 type CashRunwayData = CashRunwayQuery["cashRunway"];
 type CashRunwayFigure = NonNullable<CashRunwayData["allSpending"]>;
@@ -78,20 +53,25 @@ function unavailableMessage(runway: CashRunwayData): string | null {
   }
 }
 
-export function CashRunwayCard() {
+export function CashRunwayCard({
+  runway: providedRunway,
+}: {
+  runway?: CashRunwayData | null;
+} = {}) {
   const { hideValues } = useUiState();
+  const isControlled = providedRunway !== undefined;
   const { data, loading, error } = useQuery<CashRunwayQuery>(
     CASH_RUNWAY_QUERY,
     {
       fetchPolicy: "cache-and-network",
+      skip: isControlled,
     },
   );
 
-  const runway = data?.cashRunway;
+  const runway = isControlled ? providedRunway : data?.cashRunway;
 
   if (
-    (loading && !runway) ||
-    (error && !runway) ||
+    (!isControlled && ((loading && !runway) || (error && !runway))) ||
     !runway ||
     runway.status === "NO_SPENDING_DATA"
   ) {
