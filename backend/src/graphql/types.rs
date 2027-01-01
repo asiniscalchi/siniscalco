@@ -388,3 +388,19 @@ pub struct PortfolioSnapshot {
     pub currency: String,
     pub recorded_at: String,
 }
+
+#[derive(SimpleObject)]
+pub struct MonthlySpendingCategory {
+    pub category: String,
+    pub amount: String,
+}
+
+#[derive(SimpleObject)]
+pub struct MonthlySpendingMonth {
+    pub month: String,
+    pub currency: String,
+    pub is_complete: bool,
+    pub total: String,
+    pub updated_at: String,
+    pub categories: Vec<MonthlySpendingCategory>,
+}

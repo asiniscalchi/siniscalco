@@ -3644,3 +3644,100 @@ async fn rejections_are_logged_without_request_contents() {
     assert!(logs.contains(r#"path="/api/graphql""#), "{logs}");
     assert!(!logs.contains("secret-marker"), "{logs}");
 }
+
+// ── monthly spending ──────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn graphql_monthly_spending_returns_empty_list_when_none_stored() {
+    let pool = test_pool().await;
+    let app = build_router(pool);
+
+    let res = gql(
+        app,
+        "{ monthlySpending(limit: 6) { month currency isComplete total categories { category amount } } }",
+    )
+    .await;
+
+    assert!(res["errors"].is_null(), "{res}");
+    assert_eq!(res["data"]["monthlySpending"], json!([]));
+}
+
+#[tokio::test]
+async fn graphql_monthly_spending_returns_recent_months_with_exact_decimals_and_limit() {
+    let pool = test_pool().await;
+
+    for (month, currency, is_complete, categories) in [
+        ("2026-01", Currency::Eur, true, vec![("Housing", "900.00")]),
+        (
+            "2026-02",
+            Currency::Chf,
+            true,
+            vec![("Groceries", "420.50"), ("Refunds", "-20.50")],
+        ),
+        (
+            "2026-03",
+            Currency::Eur,
+            false,
+            vec![("Housing", "950.25"), ("Dining", "120.123456")],
+        ),
+    ] {
+        crate::set_monthly_spending(
+            &pool,
+            crate::SetMonthlySpendingInput {
+                month: crate::SpendingMonth::try_from(month).unwrap(),
+                currency,
+                is_complete,
+                categories: categories
+                    .into_iter()
+                    .map(|(category, amount)| crate::MonthlySpendingCategoryInput {
+                        category: category.to_string(),
+                        amount: amt(amount),
+                    })
+                    .collect(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let app = build_router(pool.clone());
+    let res = gql(
+        app,
+        "{ monthlySpending(limit: 2) { month currency isComplete total categories { category amount } } }",
+    )
+    .await;
+
+    assert!(res["errors"].is_null(), "{res}");
+    assert_eq!(
+        res["data"]["monthlySpending"],
+        json!([
+            {
+                "month": "2026-03",
+                "currency": "EUR",
+                "isComplete": false,
+                "total": "1070.373456",
+                "categories": [
+                    { "category": "Housing", "amount": "950.250000" },
+                    { "category": "Dining", "amount": "120.123456" }
+                ]
+            },
+            {
+                "month": "2026-02",
+                "currency": "CHF",
+                "isComplete": true,
+                "total": "400.000000",
+                "categories": [
+                    { "category": "Groceries", "amount": "420.500000" },
+                    { "category": "Refunds", "amount": "-20.500000" }
+                ]
+            }
+        ])
+    );
+
+    let app = build_router(pool);
+    let invalid = gql(app, "{ monthlySpending(limit: 0) { month } }").await;
+    assert_eq!(
+        invalid["errors"][0]["message"],
+        json!("limit must be positive")
+    );
+}

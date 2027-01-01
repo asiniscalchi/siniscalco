@@ -121,6 +121,20 @@ type FxRateSummaryItem {
 	rate: String!
 }
 
+type MonthlySpendingCategory {
+	category: String!
+	amount: String!
+}
+
+type MonthlySpendingMonth {
+	month: String!
+	currency: String!
+	isComplete: Boolean!
+	total: String!
+	updatedAt: String!
+	categories: [MonthlySpendingCategory!]!
+}
+
 type MutationRoot {
 	createAccount(input: AccountInput!): AccountDetail!
 	updateAccount(id: Int!, input: AccountInput!): AccountDetail!
@@ -207,6 +221,7 @@ type QueryRoot {
 	todos: [Todo!]!
 	currencies: [String!]!
 	fxRates: FxRateSummary!
+	monthlySpending(limit: Int): [MonthlySpendingMonth!]!
 }
 
 enum RefreshAvailability {
