@@ -26,32 +26,12 @@ pub async fn get_portfolio_summary(
     let assets_by_id = load_assets_by_id(pool).await?;
     let fx_summary = crate::storage::fx::list_fx_rate_summary(pool, display_currency).await?;
     let mut account_totals = Vec::with_capacity(accounts.len());
-    let mut cash_by_currency = Vec::<PortfolioCashByCurrencyRecord>::new();
     let mut portfolio_asset_total_decimal = Decimal::ZERO;
     let mut portfolio_status = AccountSummaryStatus::Ok;
 
     for account in &accounts {
-        let balances = list_account_balances(pool, account.id).await?;
         let value_summary =
             summarize_account_in_currency(pool, account, &assets_by_id, display_currency).await?;
-
-        for balance in balances {
-            if let Some(existing_balance) = cash_by_currency
-                .iter_mut()
-                .find(|existing_balance| existing_balance.currency == balance.currency)
-            {
-                existing_balance.amount = parse_decimal_amount(
-                    existing_balance.amount.as_decimal() + balance.amount.as_decimal(),
-                );
-                // We'll fix converted_amount later to avoid intermediate rounding
-            } else {
-                cash_by_currency.push(PortfolioCashByCurrencyRecord {
-                    currency: balance.currency,
-                    amount: balance.amount,
-                    converted_amount: None, // Will be calculated after the loop
-                });
-            }
-        }
 
         account_totals.push(PortfolioAccountTotalRecord {
             id: account.id,
@@ -71,19 +51,8 @@ pub async fn get_portfolio_summary(
         }
     }
 
-    // Now calculate converted amounts for each currency in the summary
-    let mut total_from_currency_breakdown = Decimal::ZERO;
-    for cash_record in &mut cash_by_currency {
-        let rate = get_fx_rate_or_one(pool, cash_record.currency, display_currency).await?;
-
-        let converted = rate.map(|r| parse_decimal_amount(cash_record.amount.as_decimal() * r));
-        if let Some(amount) = &converted {
-            total_from_currency_breakdown += amount.as_decimal();
-        }
-        cash_record.converted_amount = converted;
-    }
-
-    cash_by_currency.sort_by_key(|balance| balance.currency.as_str());
+    let (cash_by_currency, total_from_currency_breakdown, _) =
+        aggregate_cash_by_currency(pool, &accounts, display_currency).await?;
 
     let (allocation_totals, allocation_is_partial) =
         compute_allocation_totals(pool, &accounts, &assets_by_id, display_currency).await?;
@@ -318,3 +287,55 @@ pub async fn compute_portfolio_value_at(
 }
 
 // ── Private helpers ───────────────────────────────────────────────────────────
+
+/// Aggregate cash balances across all accounts by currency and convert each
+/// currency total to `display_currency` using direct FX rates.
+/// Returns `(cash_by_currency, total_converted_decimal, all_nonzero_converted)`.
+pub(crate) async fn aggregate_cash_by_currency(
+    pool: &SqlitePool,
+    accounts: &[crate::storage::AccountRecord],
+    display_currency: Currency,
+) -> Result<(Vec<PortfolioCashByCurrencyRecord>, Decimal, bool), StorageError> {
+    let mut cash_by_currency = Vec::<PortfolioCashByCurrencyRecord>::new();
+
+    for account in accounts {
+        let balances = list_account_balances(pool, account.id).await?;
+        for balance in balances {
+            if let Some(existing_balance) = cash_by_currency
+                .iter_mut()
+                .find(|existing_balance| existing_balance.currency == balance.currency)
+            {
+                existing_balance.amount = parse_decimal_amount(
+                    existing_balance.amount.as_decimal() + balance.amount.as_decimal(),
+                );
+            } else {
+                cash_by_currency.push(PortfolioCashByCurrencyRecord {
+                    currency: balance.currency,
+                    amount: balance.amount,
+                    converted_amount: None,
+                });
+            }
+        }
+    }
+
+    let mut total_converted = Decimal::ZERO;
+    let mut all_nonzero_converted = true;
+    for cash_record in &mut cash_by_currency {
+        let rate = get_fx_rate_or_one(pool, cash_record.currency, display_currency).await?;
+        let converted = rate.map(|r| parse_decimal_amount(cash_record.amount.as_decimal() * r));
+        match converted {
+            Some(amount) => {
+                total_converted += amount.as_decimal();
+            }
+            None if !cash_record.amount.as_decimal().is_zero() => {
+                all_nonzero_converted = false;
+            }
+            None => {}
+        }
+        cash_record.converted_amount = converted;
+    }
+
+    cash_by_currency.sort_by_key(|balance| balance.currency.as_str());
+
+    Ok((cash_by_currency, total_converted, all_nonzero_converted))
+}

@@ -1,6 +1,6 @@
 use std::fmt;
 
-use time::Month;
+use time::{Month, OffsetDateTime};
 
 use super::storage_error::StorageError;
 
@@ -10,6 +10,31 @@ pub struct SpendingMonth(String);
 impl SpendingMonth {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn current_utc() -> Self {
+        let now = OffsetDateTime::now_utc();
+        Self::from_year_month(now.year(), now.month() as u8)
+            .expect("current UTC year-month should be valid")
+    }
+
+    pub fn from_year_month(year: i32, month: u8) -> Result<Self, StorageError> {
+        if !(0..=9999).contains(&year) {
+            return Err(StorageError::Validation("month must use YYYY-MM"));
+        }
+        Month::try_from(month).map_err(|_| StorageError::Validation("month must use YYYY-MM"))?;
+        Ok(Self(format!("{year:04}-{month:02}")))
+    }
+
+    pub fn previous(&self) -> Option<Self> {
+        let year = self.0[0..4].parse::<i32>().ok()?;
+        let month = self.0[5..7].parse::<u8>().ok()?;
+        let (prev_year, prev_month) = if month == 1 {
+            (year - 1, 12)
+        } else {
+            (year, month - 1)
+        };
+        Self::from_year_month(prev_year, prev_month).ok()
     }
 }
 
@@ -79,5 +104,18 @@ mod tests {
                 "input={invalid:?}"
             );
         }
+    }
+
+    #[test]
+    fn computes_previous_calendar_month_including_year_rollover() {
+        assert_eq!(
+            SpendingMonth::try_from("2026-06").unwrap().previous(),
+            Some(SpendingMonth::try_from("2026-05").unwrap())
+        );
+        assert_eq!(
+            SpendingMonth::try_from("2027-01").unwrap().previous(),
+            Some(SpendingMonth::try_from("2026-12").unwrap())
+        );
+        assert_eq!(SpendingMonth::try_from("0000-01").unwrap().previous(), None);
     }
 }

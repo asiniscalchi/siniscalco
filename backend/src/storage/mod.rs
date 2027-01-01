@@ -17,6 +17,7 @@ mod asset_type;
 mod asset_unit_price;
 mod assets;
 mod balances;
+mod cash_runway;
 mod cost_basis;
 mod currency;
 mod fx;
@@ -64,6 +65,10 @@ pub use asset_unit_price::AssetUnitPrice;
 pub use assets::{create_asset, delete_asset, get_asset, list_assets, update_asset};
 pub use balances::{
     create_cash_movement, list_account_balances, list_all_cash_movements, list_cash_movements,
+};
+pub use cash_runway::{
+    CashRunwayFigure, CashRunwayRecord, CashRunwayStatus, format_runway_duration, get_cash_runway,
+    get_cash_runway_as_of,
 };
 pub use currency::Currency;
 pub use fx::{

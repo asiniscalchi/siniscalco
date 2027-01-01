@@ -60,11 +60,12 @@ pub use storage::{
 
 pub use storage::{
     AccountBalanceRecord, AccountRecord, AccountSummaryRecord, AccountValueSummaryRecord,
-    AssetPositionRecord, AssetRecord, AssetTransactionRecord, CashMovementRecord, CurrencyRecord,
-    FxRateDetailRecord, FxRateRecord, FxRateSummaryItemRecord, FxRateSummaryRecord,
-    MonthlySpendingCategoryRecord, MonthlySpendingMonthRecord, PortfolioAccountTotalRecord,
-    PortfolioAllocationSliceRecord, PortfolioCashByCurrencyRecord, PortfolioHoldingRecord,
-    PortfolioSnapshotRecord, PortfolioSummaryRecord, TodoRecord, TransferRecord,
+    AssetPositionRecord, AssetRecord, AssetTransactionRecord, CashMovementRecord, CashRunwayFigure,
+    CashRunwayRecord, CashRunwayStatus, CurrencyRecord, FxRateDetailRecord, FxRateRecord,
+    FxRateSummaryItemRecord, FxRateSummaryRecord, MonthlySpendingCategoryRecord,
+    MonthlySpendingMonthRecord, PortfolioAccountTotalRecord, PortfolioAllocationSliceRecord,
+    PortfolioCashByCurrencyRecord, PortfolioHoldingRecord, PortfolioSnapshotRecord,
+    PortfolioSummaryRecord, TodoRecord, TransferRecord,
 };
 
 // ── Storage: input types ─────────────────────────────────────────────────────
@@ -81,15 +82,16 @@ pub use storage::{
     compute_portfolio_value_at, convert_asset_total_cost_basis_in_currency,
     convert_asset_total_value_in_currency, create_account, create_asset, create_asset_transaction,
     create_cash_movement, create_todo, create_transfer, current_utc_timestamp, delete_account,
-    delete_asset, delete_asset_transaction, delete_todo, delete_transfer, get_account,
-    get_account_value_summary, get_asset, get_latest_fx_rate, get_portfolio_summary,
-    get_transaction, insert_portfolio_snapshot_if_missing, list_account_balances,
-    list_account_positions, list_account_summaries, list_accounts, list_all_cash_movements,
-    list_asset_transactions, list_assets, list_cash_movements, list_currencies,
-    list_fx_rate_summary, list_fx_rates, list_monthly_spending, list_portfolio_snapshots,
-    list_todos, list_transactions, list_transfers, list_transfers_by_account, replace_fx_rates,
-    set_monthly_spending, update_account, update_asset, update_asset_transaction,
-    update_todo_completed, upsert_asset_price, upsert_asset_quote_source, upsert_fx_rate,
+    delete_asset, delete_asset_transaction, delete_todo, delete_transfer, format_runway_duration,
+    get_account, get_account_value_summary, get_asset, get_cash_runway, get_cash_runway_as_of,
+    get_latest_fx_rate, get_portfolio_summary, get_transaction,
+    insert_portfolio_snapshot_if_missing, list_account_balances, list_account_positions,
+    list_account_summaries, list_accounts, list_all_cash_movements, list_asset_transactions,
+    list_assets, list_cash_movements, list_currencies, list_fx_rate_summary, list_fx_rates,
+    list_monthly_spending, list_portfolio_snapshots, list_todos, list_transactions, list_transfers,
+    list_transfers_by_account, replace_fx_rates, set_monthly_spending, update_account,
+    update_asset, update_asset_transaction, update_todo_completed, upsert_asset_price,
+    upsert_asset_quote_source, upsert_fx_rate,
 };
 
 pub fn new_http_client() -> reqwest::Client {
