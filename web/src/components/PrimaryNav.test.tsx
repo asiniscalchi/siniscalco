@@ -344,6 +344,51 @@ describe("PrimaryNav", () => {
     expect(button.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("closes the menu when tapping the current page label or empty nav space beside the button", () => {
+    availableWidth = 180;
+    requiredWidth = 340;
+
+    renderNav(["/portfolio"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const button = within(nav).getByRole("button", { name: "Navigation menu" });
+    const compactRow = button.parentElement!;
+    const currentPageLabel = within(compactRow).getByText("Portfolio");
+
+    // Tapping the current page label closes the menu
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.pointerDown(currentPageLabel);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+
+    // Mouse fallback on the current page label also closes the menu
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.mouseDown(currentPageLabel);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+
+    // Tapping the empty space in the compact row beside the button closes the menu
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.pointerDown(compactRow);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+
+    // Tapping the empty space in the nav container closes the menu
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.pointerDown(nav);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+
+    // Tapping inside the menu or on the button itself does not close on pointerDown
+    fireEvent.click(button);
+    const menuId = button.getAttribute("aria-controls")!;
+    const menu = document.getElementById(menuId)!;
+    fireEvent.pointerDown(menu);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.pointerDown(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+  });
+
   it("closes the menu when keyboard focus moves outside the navigation", () => {
     availableWidth = 180;
     requiredWidth = 340;
