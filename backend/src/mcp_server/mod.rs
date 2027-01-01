@@ -23,14 +23,15 @@ use sqlx::SqlitePool;
 
 use crate::{
     AccountId, AccountName, AccountType, Amount, AssetId, AssetName, AssetQuantity, AssetSymbol,
-    AssetTransactionType, AssetType, AssetUnitPrice, Currency, TradeDate, fmt_amount,
-    fmt_opt_amount,
+    AssetTransactionType, AssetType, AssetUnitPrice, Currency, SpendingMonth, TradeDate,
+    fmt_amount, fmt_opt_amount,
     storage::{
         CreateAccountInput, CreateAssetInput, CreateAssetTransactionInput, CreateCashMovementInput,
-        CreateTransferInput, StorageError, TransferId, create_account, create_asset,
-        create_asset_transaction, create_cash_movement, create_transfer, delete_account,
-        delete_asset, delete_asset_transaction, delete_transfer, list_account_summaries,
-        list_assets, list_transactions, update_asset_transaction,
+        CreateTransferInput, MonthlySpendingCategoryInput, SetMonthlySpendingInput, StorageError,
+        TransferId, create_account, create_asset, create_asset_transaction, create_cash_movement,
+        create_transfer, delete_account, delete_asset, delete_asset_transaction, delete_transfer,
+        list_account_summaries, list_assets, list_monthly_spending, list_transactions,
+        set_monthly_spending, update_asset_transaction,
     },
 };
 
@@ -154,6 +155,32 @@ pub struct CreateCashMovementArgs {
     pub date: String,
     /// Optional free-text note.
     pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MonthlySpendingCategoryArg {
+    /// Free-text macro category name, e.g. "Housing" or "Groceries".
+    pub category: String,
+    /// Exact decimal amount string, e.g. "450.25" (negative allowed for net refunds).
+    pub amount: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetMonthlySpendingArgs {
+    /// Calendar month in YYYY-MM format, e.g. "2026-03".
+    pub month: String,
+    /// Currency code, e.g. EUR, USD, GBP, or CHF.
+    pub currency: String,
+    /// Whether the data cover the whole month (false marks the month as partial).
+    pub is_complete: bool,
+    /// Non-empty list of macro category totals for the month.
+    pub categories: Vec<MonthlySpendingCategoryArg>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListMonthlySpendingArgs {
+    /// Optional maximum number of recent months to return (max 200; omit for all).
+    pub limit: Option<u32>,
 }
 
 // ── Prompt argument types ─────────────────────────────────────────────────────
@@ -636,6 +663,110 @@ impl PortfolioServer {
             Err(e) => tool_error(e),
         }
     }
+
+    #[tool(
+        description = "Set or replace the informational monthly spending totals by macro category for one month (YYYY-MM). Replaces the entire month atomically and never changes accounts, cash, transactions, or portfolio snapshots. Amounts must be exact decimal strings (negative allowed)."
+    )]
+    async fn set_monthly_spending(
+        &self,
+        Parameters(args): Parameters<SetMonthlySpendingArgs>,
+    ) -> CallToolResult {
+        let month = match SpendingMonth::try_from(args.month.as_str()) {
+            Ok(m) => m,
+            Err(e) => return tool_error(e),
+        };
+        let currency = match Currency::try_from(args.currency.as_str()) {
+            Ok(c) => c,
+            Err(e) => return tool_error(e),
+        };
+
+        let mut categories = Vec::with_capacity(args.categories.len());
+        for item in args.categories {
+            let amount = match Amount::try_from(item.amount.as_str()) {
+                Ok(a) => a,
+                Err(e) => return tool_error(e),
+            };
+            categories.push(MonthlySpendingCategoryInput {
+                category: item.category,
+                amount,
+            });
+        }
+
+        match set_monthly_spending(
+            &self.pool,
+            SetMonthlySpendingInput {
+                month,
+                currency,
+                is_complete: args.is_complete,
+                categories,
+            },
+        )
+        .await
+        {
+            Ok(saved) => {
+                let coverage = if saved.is_complete {
+                    "complete"
+                } else {
+                    "partial"
+                };
+                CallToolResult::success(vec![Content::text(format!(
+                    "Monthly spending saved for {}: total={} {} ({coverage}, {} categories).",
+                    saved.month.as_str(),
+                    fmt_amount(&saved.total),
+                    saved.currency.as_str(),
+                    saved.categories.len(),
+                ))])
+            }
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
+        description = "List stored monthly spending totals by macro category, newest month first, including currency, coverage (complete or partial), total, and category amounts. Accepts an optional limit (max 200)."
+    )]
+    async fn list_monthly_spending(
+        &self,
+        Parameters(args): Parameters<ListMonthlySpendingArgs>,
+    ) -> CallToolResult {
+        let limit = args.limit.map(|l| l.min(200) as usize);
+
+        match list_monthly_spending(&self.pool, limit).await {
+            Ok(months) => {
+                if months.is_empty() {
+                    return CallToolResult::success(vec![Content::text(
+                        "No monthly spending recorded.",
+                    )]);
+                }
+
+                let mut lines = vec![format!("Monthly spending ({} months):", months.len())];
+                for month in &months {
+                    let coverage = if month.is_complete {
+                        "complete"
+                    } else {
+                        "partial"
+                    };
+                    lines.push(format!(
+                        "  {} ({}, {coverage}) total={} {}",
+                        month.month.as_str(),
+                        month.currency.as_str(),
+                        fmt_amount(&month.total),
+                        month.currency.as_str(),
+                    ));
+                    for item in &month.categories {
+                        lines.push(format!(
+                            "    - {}: {} {}",
+                            item.category,
+                            fmt_amount(&item.amount),
+                            month.currency.as_str(),
+                        ));
+                    }
+                }
+
+                CallToolResult::success(vec![Content::text(lines.join("\n"))])
+            }
+            Err(e) => tool_error(e),
+        }
+    }
 }
 
 #[prompt_router]
@@ -714,7 +845,8 @@ impl ServerHandler for PortfolioServer {
             "Portfolio server tools, resources, and prompts. \
              Read tools (formatted text): list_accounts — all accounts with totals; \
              list_assets — all tracked assets with price and quantity; \
-             list_transactions(limit?) — recent buy/sell/dividend records. \
+             list_transactions(limit?) — recent buy/sell/dividend records; \
+             list_monthly_spending(limit?) — stored monthly spending totals by macro category. \
              Write tools: create_account — new account; \
              create_asset — new tracked asset; \
              create_transaction — record BUY/SELL/OPENING; \
@@ -723,12 +855,14 @@ impl ServerHandler for PortfolioServer {
              create_transfer — cash between accounts with optional FX conversion; \
              delete_transfer — reverse a transfer; \
              create_cash_movement — deposit/withdrawal; \
-             delete_account, delete_asset — remove records. \
+             delete_account, delete_asset — remove records; \
+             set_monthly_spending — replace one month's informational spending totals by category. \
              Resources (JSON): account://{id} — account cash/positions/transfers; \
              asset://{id} — single asset with price, cost basis, ISIN; \
              portfolio://summary — overall value, 24h gain, holdings; \
              portfolio://snapshots — daily portfolio value time series; \
-             portfolio://allocation — breakdown by asset class with weights. \
+             portfolio://allocation — breakdown by asset class with weights; \
+             portfolio://spending — stored monthly spending totals by category. \
              Prompts: portfolio_recap, account_review(account_id), allocation_drift_check.",
         )
     }
