@@ -14,18 +14,8 @@ export const MAX_AVERAGE_MONTHS = 3;
 export const COMPARISON_THRESHOLD_MICROS = 10n * SCALE_FACTOR;
 
 const SHORT_MONTH_NAMES = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ] as const;
 
 export type SpendingMonthData = MonthlySpendingQuery["monthlySpending"][number];
@@ -221,7 +211,6 @@ export interface SpendingPeriodOption {
   label: string;
   isAverage: boolean;
   isPartial: boolean;
-  currency: string;
 }
 
 export interface BreakdownCategoryItem {
@@ -273,8 +262,6 @@ export interface PeriodBreakdown {
 }
 
 export interface SpendingModel {
-  months: SpendingMonthData[];
-  colorByKey: Map<string, string>;
   trend: SpendingTrendModel;
   periodOptions: SpendingPeriodOption[];
   defaultPeriod: SpendingPeriodId;
@@ -508,21 +495,15 @@ function buildBreakdownFromCategories({
     .map((entry) => toItem(entry, false))
     .sort((a, b) => {
       // Negative categories before zero-spend categories; zero-spend ordered by largest saving.
-      const aIsZero = a.amountMicros === 0n;
-      const bIsZero = b.amountMicros === 0n;
-      if (aIsZero !== bIsZero) {
-        return aIsZero ? 1 : -1;
+      if ((a.amountMicros === 0n) !== (b.amountMicros === 0n)) {
+        return a.amountMicros === 0n ? 1 : -1;
       }
-      if (!aIsZero) {
-        if (a.amountMicros !== b.amountMicros) {
-          return b.amountMicros > a.amountMicros ? 1 : -1;
-        }
-      } else {
-        const absA = absBigInt(a.deltaMicros ?? 0n);
-        const absB = absBigInt(b.deltaMicros ?? 0n);
-        if (absA !== absB) {
-          return absB > absA ? 1 : -1;
-        }
+      const primaryA =
+        a.amountMicros === 0n ? absBigInt(a.deltaMicros ?? 0n) : a.amountMicros;
+      const primaryB =
+        b.amountMicros === 0n ? absBigInt(b.deltaMicros ?? 0n) : b.amountMicros;
+      if (primaryA !== primaryB) {
+        return primaryB > primaryA ? 1 : -1;
       }
       return a.category.localeCompare(b.category);
     });
@@ -623,6 +604,31 @@ function selectAveragedMonths(
     .slice(-MAX_AVERAGE_MONTHS);
 }
 
+function aggregateCategoriesAcrossMonths(months: SpendingMonthData[]) {
+  const sumByKey = new Map<string, bigint>();
+  const labelByKey = new Map<string, string>();
+  const exceptionalByKey = new Map<string, boolean>();
+  let sumTotalMicros = 0n;
+
+  // Walk newest-to-oldest for preferred category label spelling.
+  for (let i = months.length - 1; i >= 0; i -= 1) {
+    const month = months[i];
+    sumTotalMicros += parseExactAmount(month.total);
+    for (const cat of month.categories) {
+      const key = normalizeCategoryKey(cat.category);
+      if (!labelByKey.has(key)) {
+        labelByKey.set(key, cat.category);
+      }
+      sumByKey.set(key, (sumByKey.get(key) ?? 0n) + parseExactAmount(cat.amount));
+      if (cat.isExceptional) {
+        exceptionalByKey.set(key, true);
+      }
+    }
+  }
+
+  return { sumTotalMicros, sumByKey, labelByKey, exceptionalByKey };
+}
+
 export function buildSpendingModel(
   providedMonths: SpendingMonthData[],
   runway: CashRunwayData | undefined,
@@ -667,7 +673,6 @@ export function buildSpendingModel(
       label: `Average (${averagedMonths.length} mo)`,
       isAverage: true,
       isPartial: false,
-      currency: averagedMonths[0].currency,
     });
   }
 
@@ -677,7 +682,6 @@ export function buildSpendingModel(
       label: formatSpendingMonth(month.month),
       isAverage: false,
       isPartial: isMonthPartial(month, currentCalendarMonth),
-      currency: month.currency,
     });
   }
 
@@ -693,33 +697,9 @@ export function buildSpendingModel(
 
   function buildAverageBreakdown(): PeriodBreakdown {
     const count = BigInt(averagedMonths.length);
-    const currency = averagedMonths[0].currency;
+    const { sumTotalMicros, sumByKey, labelByKey, exceptionalByKey } =
+      aggregateCategoriesAcrossMonths(averagedMonths);
 
-    let sumTotalMicros = 0n;
-    const sumByKey = new Map<string, bigint>();
-    const labelByKey = new Map<string, string>();
-    const exceptionalByKey = new Map<string, boolean>();
-
-    // Walk newest-to-oldest for preferred category label spelling.
-    for (let i = averagedMonths.length - 1; i >= 0; i -= 1) {
-      const month = averagedMonths[i];
-      sumTotalMicros += parseExactAmount(month.total);
-      for (const cat of month.categories) {
-        const key = normalizeCategoryKey(cat.category);
-        if (!labelByKey.has(key)) {
-          labelByKey.set(key, cat.category);
-        }
-        sumByKey.set(
-          key,
-          (sumByKey.get(key) ?? 0n) + parseExactAmount(cat.amount),
-        );
-        if (cat.isExceptional) {
-          exceptionalByKey.set(key, true);
-        }
-      }
-    }
-
-    const totalMicros = divideExact(sumTotalMicros, count);
     const rawCategories: RawCategoryEntry[] = [...sumByKey.entries()].map(
       ([key, sumMicros]) => ({
         key,
@@ -735,8 +715,8 @@ export function buildSpendingModel(
       subtitle: averagedMonthKeys.map(formatSpendingMonth).join(", "),
       isAverage: true,
       isPartial: false,
-      currency,
-      totalMicros,
+      currency: averagedMonths[0].currency,
+      totalMicros: divideExact(sumTotalMicros, count),
       rawCategories,
       colorByKey,
       comparisonBaseline: null,
@@ -750,39 +730,6 @@ export function buildSpendingModel(
 
     let comparisonBaseline: Map<string, bigint> | null = null;
     let comparisonMonthCount = 0;
-    const baselineLabelByKey = new Map<string, string>();
-    const baselineExceptionalByKey = new Map<string, boolean>();
-
-    if (!isPartial) {
-      const otherCompleteSameCurrency = completeMonths.filter(
-        (m) => m.month !== month.month && m.currency === month.currency,
-      );
-      comparisonMonthCount = otherCompleteSameCurrency.length;
-      if (comparisonMonthCount > 0) {
-        const sumByKey = new Map<string, bigint>();
-        for (let i = otherCompleteSameCurrency.length - 1; i >= 0; i -= 1) {
-          const other = otherCompleteSameCurrency[i];
-          for (const cat of other.categories) {
-            const key = normalizeCategoryKey(cat.category);
-            if (!baselineLabelByKey.has(key)) {
-              baselineLabelByKey.set(key, cat.category);
-            }
-            if (cat.isExceptional) {
-              baselineExceptionalByKey.set(key, true);
-            }
-            sumByKey.set(
-              key,
-              (sumByKey.get(key) ?? 0n) + parseExactAmount(cat.amount),
-            );
-          }
-        }
-        const divisor = BigInt(comparisonMonthCount);
-        comparisonBaseline = new Map<string, bigint>();
-        for (const [key, sum] of sumByKey.entries()) {
-          comparisonBaseline.set(key, divideExact(sum, divisor));
-        }
-      }
-    }
 
     const rawCategories: RawCategoryEntry[] = month.categories.map((cat) => ({
       key: normalizeCategoryKey(cat.category),
@@ -791,19 +738,31 @@ export function buildSpendingModel(
       isExceptional: Boolean(cat.isExceptional),
     }));
 
-    if (comparisonBaseline !== null) {
-      const presentKeys = new Set(rawCategories.map((c) => c.key));
-      for (const [key, otherAvg] of comparisonBaseline.entries()) {
-        if (
-          !presentKeys.has(key) &&
-          absBigInt(otherAvg) >= COMPARISON_THRESHOLD_MICROS
-        ) {
-          rawCategories.push({
-            key,
-            category: baselineLabelByKey.get(key) ?? key,
-            amountMicros: 0n,
-            isExceptional: baselineExceptionalByKey.get(key) ?? false,
-          });
+    if (!isPartial) {
+      const otherCompleteSameCurrency = completeMonths.filter(
+        (m) => m.month !== month.month && m.currency === month.currency,
+      );
+      comparisonMonthCount = otherCompleteSameCurrency.length;
+      if (comparisonMonthCount > 0) {
+        const { sumByKey, labelByKey, exceptionalByKey } =
+          aggregateCategoriesAcrossMonths(otherCompleteSameCurrency);
+        const divisor = BigInt(comparisonMonthCount);
+        const presentKeys = new Set(rawCategories.map((c) => c.key));
+        comparisonBaseline = new Map<string, bigint>();
+        for (const [key, sum] of sumByKey.entries()) {
+          const otherAvg = divideExact(sum, divisor);
+          comparisonBaseline.set(key, otherAvg);
+          if (
+            !presentKeys.has(key) &&
+            absBigInt(otherAvg) >= COMPARISON_THRESHOLD_MICROS
+          ) {
+            rawCategories.push({
+              key,
+              category: labelByKey.get(key) ?? key,
+              amountMicros: 0n,
+              isExceptional: exceptionalByKey.get(key) ?? false,
+            });
+          }
         }
       }
     }
@@ -842,8 +801,6 @@ export function buildSpendingModel(
   }
 
   return {
-    months: monthsChronological,
-    colorByKey,
     trend,
     periodOptions,
     defaultPeriod,

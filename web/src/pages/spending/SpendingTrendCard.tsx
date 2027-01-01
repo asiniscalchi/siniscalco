@@ -55,6 +55,10 @@ interface ReferenceLineShapeProps {
 
 const CHART_HEIGHT = 212;
 const LABEL_FONT_SIZE = 10;
+const PARTIAL_PATTERNS = [
+  { id: "trend-partial-ordinary", color: TREND_ORDINARY_COLOR, strokeOpacity: 0.75 },
+  { id: "trend-partial-exceptional", color: TREND_EXCEPTIONAL_COLOR, strokeOpacity: 0.85 },
+] as const;
 
 function roundedTopRectPath(
   x: number,
@@ -118,10 +122,6 @@ export function SpendingTrendCard({
   const isAverageSelected = selectedPeriod === "average";
   const selectedMonth = monthByKey.get(selectedPeriod) ?? null;
 
-  function handleSelectMonth(month: string) {
-    onSelectPeriod(month);
-  }
-
   function buildColumnAriaLabel(item: TrendChartDatum): string {
     const status = item.isPartial ? "partial month" : "complete month";
     const totalText = formatMoney(item.total, item.currency, hideValues).text;
@@ -157,11 +157,11 @@ export function SpendingTrendCard({
         data-partial={payload.isPartial ? "true" : "false"}
         data-selected={isSelected ? "true" : "false"}
         data-testid={`spending-trend-column-${payload.month}`}
-        onClick={() => handleSelectMonth(payload.month)}
+        onClick={() => onSelectPeriod(payload.month)}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            handleSelectMonth(payload.month);
+            onSelectPeriod(payload.month);
           }
         }}
         role="button"
@@ -183,17 +183,22 @@ export function SpendingTrendCard({
     );
   }
 
-  function renderOrdinaryBar(props: BarRenderProps) {
+  function renderSegmentBar(
+    props: BarRenderProps,
+    kind: "ordinary" | "exceptional",
+  ) {
     const { x = 0, y = 0, width = 0, height = 0, payload } = props;
     if (!payload || width <= 0 || height <= 0) return <g />;
 
-    const hasExceptionalAbove = payload.exceptionalDraw > 0;
+    const isOrdinary = kind === "ordinary";
+    const color = isOrdinary ? TREND_ORDINARY_COLOR : TREND_EXCEPTIONAL_COLOR;
     const fill = payload.isPartial
-      ? "url(#trend-partial-ordinary)"
-      : TREND_ORDINARY_COLOR;
-    const d = hasExceptionalAbove
-      ? `M${x},${y} h${width} v${height} h${-width} Z`
-      : roundedTopRectPath(x, y, width, height, 4);
+      ? `url(#trend-partial-${kind})`
+      : color;
+    const d =
+      isOrdinary && payload.exceptionalDraw > 0
+        ? `M${x},${y} h${width} v${height} h${-width} Z`
+        : roundedTopRectPath(x, y, width, height, 4);
 
     return (
       <path
@@ -201,30 +206,8 @@ export function SpendingTrendCard({
         d={d}
         fill={fill}
         filter={hideValues ? "url(#trend-hide-blur)" : undefined}
-        onClick={() => handleSelectMonth(payload.month)}
-        stroke={payload.isPartial ? TREND_ORDINARY_COLOR : "none"}
-        strokeDasharray={payload.isPartial ? "4 3" : undefined}
-        strokeWidth={payload.isPartial ? 1.25 : 0}
-      />
-    );
-  }
-
-  function renderExceptionalBar(props: BarRenderProps) {
-    const { x = 0, y = 0, width = 0, height = 0, payload } = props;
-    if (!payload || width <= 0 || height <= 0) return <g />;
-
-    const fill = payload.isPartial
-      ? "url(#trend-partial-exceptional)"
-      : TREND_EXCEPTIONAL_COLOR;
-
-    return (
-      <path
-        className="cursor-pointer"
-        d={roundedTopRectPath(x, y, width, height, 4)}
-        fill={fill}
-        filter={hideValues ? "url(#trend-hide-blur)" : undefined}
-        onClick={() => handleSelectMonth(payload.month)}
-        stroke={payload.isPartial ? TREND_EXCEPTIONAL_COLOR : "none"}
+        onClick={() => onSelectPeriod(payload.month)}
+        stroke={payload.isPartial ? color : "none"}
         strokeDasharray={payload.isPartial ? "4 3" : undefined}
         strokeWidth={payload.isPartial ? 1.25 : 0}
       />
@@ -248,7 +231,7 @@ export function SpendingTrendCard({
     return (
       <g
         className="cursor-pointer"
-        onClick={() => handleSelectMonth(payload.month)}
+        onClick={() => onSelectPeriod(payload.month)}
       >
         <rect
           fill="transparent"
@@ -301,7 +284,7 @@ export function SpendingTrendCard({
     return (
       <g
         className="cursor-pointer"
-        onClick={() => handleSelectMonth(month)}
+        onClick={() => onSelectPeriod(month)}
         transform={`translate(${x},${y})`}
       >
         <text
@@ -464,52 +447,32 @@ export function SpendingTrendCard({
               margin={{ top: 22, right: 6, left: 6, bottom: 0 }}
             >
               <defs>
-                <pattern
-                  height={6}
-                  id="trend-partial-ordinary"
-                  patternTransform="rotate(45)"
-                  patternUnits="userSpaceOnUse"
-                  width={6}
-                >
-                  <rect
-                    fill={TREND_ORDINARY_COLOR}
-                    fillOpacity={0.32}
+                {PARTIAL_PATTERNS.map((pattern) => (
+                  <pattern
+                    key={pattern.id}
                     height={6}
+                    id={pattern.id}
+                    patternTransform="rotate(45)"
+                    patternUnits="userSpaceOnUse"
                     width={6}
-                  />
-                  <line
-                    stroke={TREND_ORDINARY_COLOR}
-                    strokeOpacity={0.75}
-                    strokeWidth={1.5}
-                    x1={0}
-                    x2={0}
-                    y1={0}
-                    y2={6}
-                  />
-                </pattern>
-                <pattern
-                  height={6}
-                  id="trend-partial-exceptional"
-                  patternTransform="rotate(45)"
-                  patternUnits="userSpaceOnUse"
-                  width={6}
-                >
-                  <rect
-                    fill={TREND_EXCEPTIONAL_COLOR}
-                    fillOpacity={0.32}
-                    height={6}
-                    width={6}
-                  />
-                  <line
-                    stroke={TREND_EXCEPTIONAL_COLOR}
-                    strokeOpacity={0.85}
-                    strokeWidth={1.5}
-                    x1={0}
-                    x2={0}
-                    y1={0}
-                    y2={6}
-                  />
-                </pattern>
+                  >
+                    <rect
+                      fill={pattern.color}
+                      fillOpacity={0.32}
+                      height={6}
+                      width={6}
+                    />
+                    <line
+                      stroke={pattern.color}
+                      strokeOpacity={pattern.strokeOpacity}
+                      strokeWidth={1.5}
+                      x1={0}
+                      x2={0}
+                      y1={0}
+                      y2={6}
+                    />
+                  </pattern>
+                ))}
                 <filter id="trend-hide-blur">
                   <feGaussianBlur stdDeviation="3" />
                 </filter>
@@ -533,7 +496,9 @@ export function SpendingTrendCard({
                 isAnimationActive={false}
                 maxBarSize={64}
                 name="Ordinary"
-                shape={renderOrdinaryBar}
+                shape={(props: BarRenderProps) =>
+                  renderSegmentBar(props, "ordinary")
+                }
                 stackId="spending"
               />
               <Bar
@@ -541,7 +506,9 @@ export function SpendingTrendCard({
                 isAnimationActive={false}
                 maxBarSize={64}
                 name="Exceptional"
-                shape={renderExceptionalBar}
+                shape={(props: BarRenderProps) =>
+                  renderSegmentBar(props, "exceptional")
+                }
                 stackId="spending"
               />
               <Bar
