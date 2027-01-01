@@ -311,8 +311,79 @@ describe("CashRunwayCard", () => {
       expect(screen.getByText(expectedPattern)).toBeTruthy();
       expect(screen.queryByTestId("cash-runway-main")).toBeNull();
       expect(screen.queryByTestId("cash-runway-without-exceptional")).toBeNull();
+      expect(screen.queryByTestId("cash-runway-stale-months")).toBeNull();
     },
   );
+
+  it.each([
+    [
+      "NON_POSITIVE_SPENDING",
+      /zero or negative/i,
+      ["2025-11", "2025-12"],
+    ],
+    [
+      "CASH_CONVERSION_UNAVAILABLE",
+      /cash balances could not be fully converted to EUR/i,
+      ["2025-12"],
+    ],
+    [
+      "SPENDING_CONVERSION_UNAVAILABLE",
+      /monthly spending could not be fully converted to EUR/i,
+      ["2025-10", "2025-11", "2025-12"],
+    ],
+  ])(
+    "shows which months were used when %s has stale months",
+    async (status, expectedPattern, monthsUsed) => {
+      mockCashRunway({
+        status,
+        displayCurrency: "EUR",
+        cashAmount: null,
+        monthsUsed,
+        isStale: true,
+        allSpending: null,
+        withoutExceptional: null,
+      });
+
+      renderCard();
+
+      expect(await screen.findByTestId("cash-runway-card")).toBeTruthy();
+      expect(screen.getByText(expectedPattern)).toBeTruthy();
+      expect(screen.queryByTestId("cash-runway-main")).toBeNull();
+      const stale = screen.getByTestId("cash-runway-stale-months");
+      expect(stale.textContent).toBe(`Months used: ${monthsUsed.join(", ")}`);
+    },
+  );
+
+  it("does not show stale months when unavailable status has fresh months or no usable months", async () => {
+    mockCashRunway({
+      status: "CASH_CONVERSION_UNAVAILABLE",
+      displayCurrency: "EUR",
+      cashAmount: null,
+      monthsUsed: ["2026-03"],
+      isStale: false,
+      allSpending: null,
+      withoutExceptional: null,
+    });
+
+    const first = renderCard();
+    expect(await screen.findByTestId("cash-runway-card")).toBeTruthy();
+    expect(screen.queryByTestId("cash-runway-stale-months")).toBeNull();
+    first.unmount();
+
+    mockCashRunway({
+      status: "NO_USABLE_MONTHS",
+      displayCurrency: "EUR",
+      cashAmount: "10000.000000",
+      monthsUsed: [],
+      isStale: true,
+      allSpending: null,
+      withoutExceptional: null,
+    });
+
+    renderCard();
+    expect(await screen.findByTestId("cash-runway-card")).toBeTruthy();
+    expect(screen.queryByTestId("cash-runway-stale-months")).toBeNull();
+  });
 
   it("hides monetary amounts when hide values mode is enabled", async () => {
     window.localStorage.setItem("ui.hide_values", "true");
