@@ -1,75 +1,23 @@
-import {
-  ApolloClient,
-  HttpLink,
-  InMemoryCache,
-  NetworkStatus,
-} from "@apollo/client";
-import { ApolloProvider } from "@apollo/client/react";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { type MonthlySpendingQuery } from "@/gql/types";
 import { UiStateProvider } from "@/lib/ui-state-provider";
 
 import { MonthlySpendingCard } from "./MonthlySpendingCard";
 
-function createTestClient() {
-  return new ApolloClient({
-    link: new HttpLink({ uri: "http://localhost/graphql" }),
-    cache: new InMemoryCache(),
-  });
-}
+type MonthlySpendingData = MonthlySpendingQuery["monthlySpending"];
 
-function gqlResponse(data: unknown) {
-  return Promise.resolve(
-    new Response(JSON.stringify({ data }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    }),
+function renderCard(months: MonthlySpendingData) {
+  return render(
+    <UiStateProvider>
+      <MonthlySpendingCard months={months} />
+    </UiStateProvider>,
   );
-}
-
-function mockSpending(months: unknown[]) {
-  vi.mocked(fetch).mockImplementation((_input, init) => {
-    const body = init?.body
-      ? (JSON.parse(String(init.body)) as { query: string })
-      : null;
-    const query = body?.query ?? "";
-
-    if (query.includes("monthlySpending")) {
-      return gqlResponse({ monthlySpending: months });
-    }
-
-    return Promise.reject(new Error(`Unhandled GQL query: ${query}`));
-  });
-}
-
-function renderCard() {
-  const client = createTestClient();
-  const result = render(
-    <ApolloProvider client={client}>
-      <UiStateProvider>
-        <MonthlySpendingCard />
-      </UiStateProvider>
-    </ApolloProvider>,
-  );
-  return { ...result, client };
-}
-
-function getMonthlySpendingQuery(client: ApolloClient) {
-  return [...client.getObservableQueries("active")].find(
-    (q) => q.queryName === "MonthlySpending",
-  );
-}
-
-async function flushReactUpdates() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
 }
 
 describe("MonthlySpendingCard", () => {
   beforeEach(() => {
-    vi.stubGlobal("fetch", vi.fn());
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date("2026-06-15T12:00:00Z"));
   });
@@ -78,105 +26,17 @@ describe("MonthlySpendingCard", () => {
     vi.useRealTimers();
     cleanup();
     window.localStorage.clear();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
   });
 
-  it("renders nothing when no spending data is stored", async () => {
-    mockSpending([]);
-
-    const { client } = renderCard();
-
-    await waitFor(() => {
-      const query = getMonthlySpendingQuery(client);
-      expect(query).toBeDefined();
-      const result = query!.getCurrentResult();
-      expect(result.loading).toBe(false);
-      expect(result.networkStatus).toBe(NetworkStatus.ready);
-      expect(result.data).toEqual({ monthlySpending: [] });
-    });
-    await flushReactUpdates();
+  it("renders nothing when no spending data is stored", () => {
+    renderCard([]);
 
     expect(screen.queryByTestId("monthly-spending-card")).toBeNull();
     expect(screen.queryByText("Monthly spending")).toBeNull();
   });
 
-  it("renders nothing when loading monthly spending fails", async () => {
-    vi.mocked(fetch).mockRejectedValue(new Error("network failure"));
-
-    const { client } = renderCard();
-
-    await waitFor(() => {
-      const query = getMonthlySpendingQuery(client);
-      expect(query).toBeDefined();
-      const result = query!.getCurrentResult();
-      expect(result.loading).toBe(false);
-      expect(result.networkStatus).toBe(NetworkStatus.error);
-      expect(result.error).toBeDefined();
-    });
-    await flushReactUpdates();
-
-    expect(screen.queryByTestId("monthly-spending-card")).toBeNull();
-  });
-
-  it("keeps showing the card when a refetch fails after data is already shown", async () => {
-    let shouldFail = false;
-    vi.mocked(fetch).mockImplementation((_input, init) => {
-      const body = init?.body
-        ? (JSON.parse(String(init.body)) as { query: string })
-        : null;
-      const query = body?.query ?? "";
-
-      if (query.includes("monthlySpending")) {
-        if (shouldFail) {
-          return Promise.reject(new Error("refetch network failure"));
-        }
-        return gqlResponse({
-          monthlySpending: [
-            {
-              month: "2026-05",
-              currency: "EUR",
-              isComplete: true,
-              total: "950.000000",
-              categories: [
-                { category: "Housing", amount: "650.000000" },
-                { category: "Groceries", amount: "300.000000" },
-              ],
-            },
-          ],
-        });
-      }
-
-      return Promise.reject(new Error(`Unhandled GQL query: ${query}`));
-    });
-
-    const { client } = renderCard();
-
-    expect(await screen.findByText("Monthly spending")).toBeTruthy();
-    expect(screen.getByText("€950.00")).toBeTruthy();
-    expect(screen.getByText("€650.00")).toBeTruthy();
-
-    shouldFail = true;
-    const query = getMonthlySpendingQuery(client);
-    expect(query).toBeDefined();
-    await expect(query!.refetch()).rejects.toThrow("refetch network failure");
-
-    await waitFor(() => {
-      const result = query!.getCurrentResult();
-      expect(result.loading).toBe(false);
-      expect(result.networkStatus).toBe(NetworkStatus.error);
-      expect(result.error).toBeDefined();
-    });
-    await flushReactUpdates();
-
-    expect(screen.getByTestId("monthly-spending-card")).toBeTruthy();
-    expect(screen.getByText("Monthly spending")).toBeTruthy();
-    expect(screen.getByText("€950.00")).toBeTruthy();
-    expect(screen.getByText("€650.00")).toBeTruthy();
-  });
-
-  it("shows up to 6 months with readable totals, exact category amounts, and consistent colours", async () => {
-    mockSpending([
+  it("shows up to 6 months with readable totals, exact category amounts, and consistent colours", () => {
+    renderCard([
       {
         month: "2026-06",
         currency: "EUR",
@@ -234,9 +94,7 @@ describe("MonthlySpendingCard", () => {
       },
     ]);
 
-    renderCard();
-
-    expect(await screen.findByText("Monthly spending")).toBeTruthy();
+    expect(screen.getByText("Monthly spending")).toBeTruthy();
     expect(screen.getByText("Last 6 months")).toBeTruthy();
     expect(screen.getByTestId("spending-month-2026-06")).toBeTruthy();
     expect(screen.getByTestId("spending-month-2026-01")).toBeTruthy();
@@ -267,8 +125,8 @@ describe("MonthlySpendingCard", () => {
     expect(segJun).toBe(housingJun);
   });
 
-  it("marks incomplete months and the current calendar month as partial", async () => {
-    mockSpending([
+  it("marks incomplete months and the current calendar month as partial", () => {
+    renderCard([
       {
         // Current calendar month (2026-06) even with isComplete=true must be marked partial
         month: "2026-06",
@@ -295,15 +153,13 @@ describe("MonthlySpendingCard", () => {
       },
     ]);
 
-    renderCard();
-
-    expect(await screen.findByTestId("spending-partial-2026-06")).toBeTruthy();
+    expect(screen.getByTestId("spending-partial-2026-06")).toBeTruthy();
     expect(screen.getByTestId("spending-partial-2026-05")).toBeTruthy();
     expect(screen.queryByTestId("spending-partial-2026-04")).toBeNull();
   });
 
-  it("handles negative category amounts and all-negative months without breaking bar drawing", async () => {
-    mockSpending([
+  it("handles negative category amounts and all-negative months without breaking bar drawing", () => {
+    renderCard([
       {
         month: "2026-05",
         currency: "EUR",
@@ -323,9 +179,7 @@ describe("MonthlySpendingCard", () => {
       },
     ]);
 
-    renderCard();
-
-    expect(await screen.findByText("€250.00")).toBeTruthy();
+    expect(screen.getByText("€250.00")).toBeTruthy();
     expect(screen.getByText("€400.00")).toBeTruthy();
     expect(screen.getByText("-€150.00")).toBeTruthy();
     expect(screen.getAllByText("-€80.00")).toHaveLength(2);
@@ -344,8 +198,8 @@ describe("MonthlySpendingCard", () => {
     expect(screen.queryByTestId("spending-bar-2026-04")).toBeNull();
   });
 
-  it("shows months in different currencies in their own currency without summing them", async () => {
-    mockSpending([
+  it("shows months in different currencies in their own currency without summing them", () => {
+    renderCard([
       {
         month: "2026-05",
         currency: "CHF",
@@ -362,9 +216,7 @@ describe("MonthlySpendingCard", () => {
       },
     ]);
 
-    renderCard();
-
-    expect(await screen.findByText("Monthly spending")).toBeTruthy();
+    expect(screen.getByText("Monthly spending")).toBeTruthy();
     expect(screen.getAllByText("800.00 CHF")).toHaveLength(2);
     expect(screen.getAllByText("€1,000.00")).toHaveLength(2);
     expect(screen.getByText(/bars scaled per currency/i)).toBeTruthy();
@@ -376,10 +228,10 @@ describe("MonthlySpendingCard", () => {
     expect(screen.queryByText(/1,800/)).toBeNull();
   });
 
-  it("hides all amounts when hide values mode is enabled", async () => {
+  it("hides all amounts when hide values mode is enabled", () => {
     window.localStorage.setItem("ui.hide_values", "true");
 
-    mockSpending([
+    renderCard([
       {
         month: "2026-05",
         currency: "EUR",
@@ -392,9 +244,7 @@ describe("MonthlySpendingCard", () => {
       },
     ]);
 
-    renderCard();
-
-    expect(await screen.findByText("Monthly spending")).toBeTruthy();
+    expect(screen.getByText("Monthly spending")).toBeTruthy();
     expect(screen.queryByText("€950.00")).toBeNull();
     expect(screen.queryByText("€1,000.00")).toBeNull();
     expect(screen.queryByText("-€50.00")).toBeNull();
@@ -405,8 +255,8 @@ describe("MonthlySpendingCard", () => {
     );
   });
 
-  it("assigns the same colour and one legend entry to categories differing only by case while keeping each month's spelling", async () => {
-    mockSpending([
+  it("assigns the same colour and one legend entry to categories differing only by case while keeping each month's spelling", () => {
+    renderCard([
       {
         month: "2026-06",
         currency: "EUR",
@@ -429,9 +279,7 @@ describe("MonthlySpendingCard", () => {
       },
     ]);
 
-    renderCard();
-
-    expect(await screen.findByText("Monthly spending")).toBeTruthy();
+    expect(screen.getByText("Monthly spending")).toBeTruthy();
 
     const foodJunColor = screen
       .getByTestId("spending-dot-2026-06-Food")
@@ -480,13 +328,13 @@ describe("MonthlySpendingCard", () => {
     ).toContain("HOUSING");
   });
 
-  it("wraps long and unbroken category names without truncation or horizontal overflow", async () => {
+  it("wraps long and unbroken category names without truncation or horizontal overflow", () => {
     const longWithSpaces =
       "Household utilities, repairs and recurring home maintenance";
     const longWithoutSpaces =
       "SuperLongUnbrokenMacroCategoryNameWithoutAnySpacesAtAllForMobileTesting";
 
-    mockSpending([
+    renderCard([
       {
         month: "2026-05",
         currency: "EUR",
@@ -499,9 +347,7 @@ describe("MonthlySpendingCard", () => {
       },
     ]);
 
-    renderCard();
-
-    expect(await screen.findByText("Monthly spending")).toBeTruthy();
+    expect(screen.getByText("Monthly spending")).toBeTruthy();
 
     const legend = screen.getByTestId("spending-category-legend");
     for (const name of [longWithSpaces, longWithoutSpaces]) {

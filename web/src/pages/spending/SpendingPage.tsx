@@ -125,8 +125,6 @@ export function SpendingPage() {
     spendingMonths && spendingMonths.length === 0,
   );
 
-  const hasSpendingCard = Boolean(spendingMonths && spendingMonths.length > 0);
-
   function retryRunway() {
     void refetchRunway().catch(() => {});
   }
@@ -206,7 +204,7 @@ export function SpendingPage() {
           title="Could not load monthly spending"
         />
       ) : null}
-      {hasSpendingCard ? (
+      {spendingMonths && spendingMonths.length > 0 ? (
         <MonthlySpendingCard months={spendingMonths} />
       ) : null}
     </div>
