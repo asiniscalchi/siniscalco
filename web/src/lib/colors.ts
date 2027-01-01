@@ -76,8 +76,10 @@ export const SPENDING_CATEGORY_COLORS = [
 ];
 
 export const SMALLER_CATEGORIES_COLOR = "#94a3b8"; // slate-400
-export const TREND_ORDINARY_COLOR = "#3b82f6"; // blue-500
-export const TREND_EXCEPTIONAL_COLOR = "#f59e0b"; // amber-500
+// Distinct from every SPENDING_CATEGORY_COLORS entry, with strong contrast in
+// both light/dark themes and across protanopia, deuteranopia, and tritanopia.
+export const TREND_ORDINARY_COLOR = "#64748b"; // slate-500
+export const TREND_EXCEPTIONAL_COLOR = "#c2410c"; // orange-700 (terracotta)
 
 // Kept for DonutChart re-export
 export const SLICE_COLORS = STOCK_COLORS;

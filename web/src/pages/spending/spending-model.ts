@@ -88,6 +88,47 @@ export function getCurrentCalendarMonth(now: Date = new Date()): string {
   return `${year}-${month}`;
 }
 
+const SHORT_MONTH_NAMES = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+export function formatSpendingMonth(month: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!match) {
+    return month;
+  }
+  const shortName = SHORT_MONTH_NAMES[Number(match[2]) - 1];
+  return shortName ? `${shortName} ${match[1]}` : month;
+}
+
+export function formatSpendingMonthShort(
+  month: string,
+  previousMonth?: string,
+): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!match) {
+    return month;
+  }
+  const shortName = SHORT_MONTH_NAMES[Number(match[2]) - 1];
+  if (!shortName) {
+    return month;
+  }
+  return !previousMonth || match[1] !== previousMonth.slice(0, 4)
+    ? `${shortName} ${match[1]}`
+    : shortName;
+}
+
 export function isMonthPartial(
   month: Pick<SpendingMonthData, "month" | "isComplete">,
   currentCalendarMonth: string,

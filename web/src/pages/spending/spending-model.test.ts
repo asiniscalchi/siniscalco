@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   SMALLER_CATEGORIES_COLOR,
   SPENDING_CATEGORY_COLORS,
+  TREND_EXCEPTIONAL_COLOR,
+  TREND_ORDINARY_COLOR,
 } from "@/lib/colors";
 
 import {
@@ -11,6 +13,8 @@ import {
   type CashRunwayData,
   divideExact,
   formatExactAmount,
+  formatSpendingMonth,
+  formatSpendingMonthShort,
   parseExactAmount,
   type SpendingMonthData,
 } from "./spending-model";
@@ -114,6 +118,27 @@ describe("buildCategoryColorMap", () => {
     for (const color of colors.values()) {
       expect(color).not.toBe(SMALLER_CATEGORIES_COLOR);
     }
+  });
+
+  it("uses distinct trend colors that no category or Smaller categories uses", () => {
+    expect(TREND_ORDINARY_COLOR).not.toBe(TREND_EXCEPTIONAL_COLOR);
+    expect(SPENDING_CATEGORY_COLORS).not.toContain(TREND_ORDINARY_COLOR);
+    expect(SPENDING_CATEGORY_COLORS).not.toContain(TREND_EXCEPTIONAL_COLOR);
+    expect(TREND_ORDINARY_COLOR).not.toBe(SMALLER_CATEGORIES_COLOR);
+    expect(TREND_EXCEPTIONAL_COLOR).not.toBe(SMALLER_CATEGORIES_COLOR);
+  });
+});
+
+describe("spending month formatting", () => {
+  it("formats YYYY-MM as Mon YYYY everywhere and omits repeated year for column ticks", () => {
+    expect(formatSpendingMonth("2026-01")).toBe("Jan 2026");
+    expect(formatSpendingMonth("2026-11")).toBe("Nov 2026");
+    expect(formatSpendingMonth("2025-12")).toBe("Dec 2025");
+
+    expect(formatSpendingMonthShort("2025-11")).toBe("Nov 2025");
+    expect(formatSpendingMonthShort("2025-12", "2025-11")).toBe("Dec");
+    expect(formatSpendingMonthShort("2026-01", "2025-12")).toBe("Jan 2026");
+    expect(formatSpendingMonthShort("2026-02", "2026-01")).toBe("Feb");
   });
 });
 
