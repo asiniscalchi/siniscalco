@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import {
   Bar,
   BarChart,
@@ -57,10 +57,95 @@ const CHART_HEIGHT = 212;
 const LABEL_FONT_SIZE = 10;
 const X_AXIS_HEIGHT_COMPACT = 20;
 const X_AXIS_HEIGHT_WITH_PARTIAL = 36;
+const PARTIAL_PATTERN_FILL_OPACITY = 0.32;
 const PARTIAL_PATTERNS = [
-  { id: "trend-partial-ordinary", color: TREND_ORDINARY_COLOR, strokeOpacity: 0.75 },
-  { id: "trend-partial-exceptional", color: TREND_EXCEPTIONAL_COLOR, strokeOpacity: 0.85 },
+  {
+    key: "ordinary",
+    id: "trend-partial-ordinary",
+    color: TREND_ORDINARY_COLOR,
+    strokeOpacity: 0.75,
+  },
+  {
+    key: "exceptional",
+    id: "trend-partial-exceptional",
+    color: TREND_EXCEPTIONAL_COLOR,
+    strokeOpacity: 0.85,
+  },
 ] as const;
+
+function PartialLegendSwatch() {
+  const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const idPrefix = `trend-legend-partial-${rawId}`;
+  const clipId = `${idPrefix}-clip`;
+
+  return (
+    <svg
+      aria-hidden="true"
+      className="h-3 w-3 shrink-0"
+      data-testid="spending-trend-partial-swatch"
+      viewBox="0 0 12 12"
+    >
+      <defs>
+        <clipPath id={clipId}>
+          <rect height={10.5} rx={1.5} width={10.5} x={0.75} y={0.75} />
+        </clipPath>
+        {PARTIAL_PATTERNS.map((pattern) => (
+          <pattern
+            key={pattern.key}
+            height={4}
+            id={`${idPrefix}-${pattern.key}`}
+            patternTransform="rotate(45)"
+            patternUnits="userSpaceOnUse"
+            width={4}
+          >
+            <rect
+              fill={pattern.color}
+              fillOpacity={PARTIAL_PATTERN_FILL_OPACITY}
+              height={4}
+              width={4}
+            />
+            <line
+              stroke={pattern.color}
+              strokeOpacity={pattern.strokeOpacity}
+              strokeWidth={1.3}
+              x1={0}
+              x2={0}
+              y1={0}
+              y2={4}
+            />
+          </pattern>
+        ))}
+      </defs>
+      <g clipPath={`url(#${clipId})`}>
+        <rect
+          fill={`url(#${idPrefix}-exceptional)`}
+          height={4.5}
+          width={10.5}
+          x={0.75}
+          y={0.75}
+        />
+        <rect
+          fill={`url(#${idPrefix}-ordinary)`}
+          height={6}
+          width={10.5}
+          x={0.75}
+          y={5.25}
+        />
+      </g>
+      <rect
+        fill="none"
+        height={10.5}
+        rx={1.5}
+        stroke={TREND_ORDINARY_COLOR}
+        strokeDasharray="2.5 1.5"
+        strokeWidth={1}
+        width={10.5}
+        x={0.75}
+        y={0.75}
+      />
+    </svg>
+  );
+}
 
 function roundedTopRectPath(
   x: number,
@@ -399,10 +484,7 @@ export function SpendingTrendCard({
           </span>
           {trend.hasAnyPartial ? (
             <span className="inline-flex items-center gap-1.5">
-              <span
-                aria-hidden="true"
-                className="inline-block h-2.5 w-2.5 shrink-0 rounded-xs border border-dashed border-amber-600 bg-amber-500/25"
-              />
+              <PartialLegendSwatch />
               <span>Partial</span>
             </span>
           ) : null}
@@ -460,7 +542,7 @@ export function SpendingTrendCard({
                   >
                     <rect
                       fill={pattern.color}
-                      fillOpacity={0.32}
+                      fillOpacity={PARTIAL_PATTERN_FILL_OPACITY}
                       height={6}
                       width={6}
                     />
