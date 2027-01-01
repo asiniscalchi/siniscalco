@@ -1,6 +1,10 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  TREND_EXCEPTIONAL_COLOR,
+  TREND_ORDINARY_COLOR,
+} from "@/lib/colors";
 import { UiStateProvider } from "@/lib/ui-state-provider";
 
 import {
@@ -203,6 +207,29 @@ describe("SpendingTrendCard", () => {
     expect(screen.getByTestId("spending-trend-partial-2026-06")).toBeTruthy();
     expect(screen.getByTestId("spending-trend-partial-2026-05")).toBeTruthy();
     expect(screen.queryByTestId("spending-trend-partial-2026-04")).toBeNull();
+
+    // Legend "Partial" sample uses grey and terracotta diagonal stripes with a dashed border
+    const legend = screen.getByTestId("spending-trend-legend");
+    const swatch = within(legend).getByTestId("spending-trend-partial-swatch");
+    expect(swatch.tagName.toLowerCase()).toBe("svg");
+    expect(swatch.getAttribute("class") ?? "").not.toContain("amber");
+    const patterns = Array.from(swatch.querySelectorAll("pattern"));
+    expect(patterns).toHaveLength(2);
+    expect(
+      patterns.every(
+        (pattern) => pattern.getAttribute("patternTransform") === "rotate(45)",
+      ),
+    ).toBe(true);
+    const stripeColors = Array.from(swatch.querySelectorAll("pattern line")).map(
+      (line) => line.getAttribute("stroke"),
+    );
+    expect(stripeColors).toEqual([
+      TREND_ORDINARY_COLOR,
+      TREND_EXCEPTIONAL_COLOR,
+    ]);
+    const borderRect = swatch.querySelector('rect[stroke-dasharray]');
+    expect(borderRect).toBeTruthy();
+    expect(borderRect!.getAttribute("stroke")).toBe(TREND_ORDINARY_COLOR);
   });
 
   it("keeps the Partial tick label inside the SVG height and keeps compact bottom space when no month is partial", () => {
@@ -264,6 +291,7 @@ describe("SpendingTrendCard", () => {
     // Without partial months, the X-axis stays lower (no reserved space for a Partial row)
     expect(completeAxisY).toBeGreaterThan(partialAxisY);
     expect(svgHeight - completeAxisY).toBe(20);
+    expect(screen.queryByTestId("spending-trend-partial-swatch")).toBeNull();
   });
 
   it("selects a month by clicking or keyboard without focusing the plot SVG, has no tooltip, and shows ordinary/exceptional amounts in the page", () => {
