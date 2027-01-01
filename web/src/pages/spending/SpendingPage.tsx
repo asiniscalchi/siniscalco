@@ -17,7 +17,10 @@ import {
   type MonthlySpendingQueryVariables,
 } from "@/gql/types";
 
-import { buildCashFlowModel } from "./cash-flow-model";
+import {
+  buildCashFlowModel,
+  type SpendingLoadStatus,
+} from "./cash-flow-model";
 import { CashRunwayCard } from "./CashRunwayCard";
 import { IncomeEmptyCard, IncomeVsSpendingCard } from "./IncomeVsSpendingCard";
 import {
@@ -110,26 +113,23 @@ function CashFlowSection({
   incomeMonths,
   spendingMonths,
   runway,
-  spendingUnavailable,
+  spendingStatus,
 }: {
   incomeMonths: MonthlyIncomeQuery["monthlyIncome"];
   spendingMonths: MonthlySpendingQuery["monthlySpending"];
   runway: CashRunwayQuery["cashRunway"] | undefined;
-  spendingUnavailable: boolean;
+  spendingStatus: SpendingLoadStatus;
 }) {
   const model = useMemo(
     () =>
       buildCashFlowModel(incomeMonths, spendingMonths, runway, undefined, {
-        spendingUnavailable,
+        spendingStatus,
       }),
-    [incomeMonths, spendingMonths, runway, spendingUnavailable],
+    [incomeMonths, spendingMonths, runway, spendingStatus],
   );
 
   return (
-    <IncomeVsSpendingCard
-      model={model}
-      spendingUnavailable={spendingUnavailable}
-    />
+    <IncomeVsSpendingCard model={model} spendingStatus={spendingStatus} />
   );
 }
 
@@ -333,12 +333,18 @@ export function SpendingPage() {
           title="Could not load monthly income"
         />
       ) : null}
-      {hasIncomeData && !isSpendingInitialLoading ? (
+      {hasIncomeData ? (
         <CashFlowSection
           incomeMonths={incomeMonths!}
           runway={runway}
           spendingMonths={spendingMonths ?? []}
-          spendingUnavailable={isSpendingInitialError}
+          spendingStatus={
+            isSpendingInitialLoading
+              ? "loading"
+              : isSpendingInitialError
+                ? "unavailable"
+                : "ready"
+          }
         />
       ) : null}
       {isIncomeEmpty && (hasSpendingData || hasRunwayCard) ? (
