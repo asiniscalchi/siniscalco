@@ -348,3 +348,35 @@ pub struct MonthlySpendingMonthRecord {
     pub updated_at: String,
     pub categories: Vec<MonthlySpendingCategoryRecord>,
 }
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct MonthlyIncomeSourceInput {
+    pub source: String,
+    pub amount: Amount,
+    pub is_occasional: bool,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct SetMonthlyIncomeInput {
+    pub month: SpendingMonth,
+    pub currency: Currency,
+    pub is_complete: bool,
+    pub sources: Vec<MonthlyIncomeSourceInput>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct MonthlyIncomeSourceRecord {
+    pub source: String,
+    pub amount: Amount,
+    pub is_occasional: bool,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct MonthlyIncomeMonthRecord {
+    pub month: SpendingMonth,
+    pub currency: Currency,
+    pub is_complete: bool,
+    pub total: Amount,
+    pub updated_at: String,
+    pub sources: Vec<MonthlyIncomeSourceRecord>,
+}

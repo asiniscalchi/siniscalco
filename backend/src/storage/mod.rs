@@ -26,6 +26,7 @@ mod fx_rate;
 mod history_dedupe_tests;
 #[cfg(test)]
 mod integration_tests;
+mod monthly_income;
 mod monthly_spending;
 mod portfolio;
 mod portfolio_account_summaries;
@@ -76,6 +77,7 @@ pub use fx::{
     upsert_fx_rate,
 };
 pub use fx_rate::FxRate;
+pub use monthly_income::{list_monthly_income, set_monthly_income};
 pub use monthly_spending::{list_monthly_spending, set_monthly_spending};
 pub use portfolio::{
     compute_portfolio_value_at, convert_asset_total_cost_basis_in_currency,
@@ -90,12 +92,13 @@ pub use records::{
     AssetPositionRecord, AssetRecord, AssetTransactionRecord, CashMovementRecord,
     CreateAccountInput, CreateAssetInput, CreateAssetTransactionInput, CreateCashMovementInput,
     CreateTodoInput, CreateTransferInput, CurrencyRecord, FxRateDetailRecord, FxRateRecord,
-    FxRateSummaryItemRecord, FxRateSummaryRecord, MonthlySpendingCategoryInput,
+    FxRateSummaryItemRecord, FxRateSummaryRecord, MonthlyIncomeMonthRecord,
+    MonthlyIncomeSourceInput, MonthlyIncomeSourceRecord, MonthlySpendingCategoryInput,
     MonthlySpendingCategoryRecord, MonthlySpendingMonthRecord, PortfolioAccountTotalRecord,
     PortfolioAllocationSliceRecord, PortfolioCashByCurrencyRecord, PortfolioHoldingRecord,
-    PortfolioSnapshotRecord, PortfolioSummaryRecord, SetMonthlySpendingInput, TodoRecord,
-    TransferRecord, UpsertAssetPriceInput, UpsertAssetQuoteSourceInput, UpsertFxRateInput,
-    UpsertOutcome, current_utc_timestamp,
+    PortfolioSnapshotRecord, PortfolioSummaryRecord, SetMonthlyIncomeInput,
+    SetMonthlySpendingInput, TodoRecord, TransferRecord, UpsertAssetPriceInput,
+    UpsertAssetQuoteSourceInput, UpsertFxRateInput, UpsertOutcome, current_utc_timestamp,
 };
 pub use spending_month::SpendingMonth;
 pub use storage_error::StorageError;
