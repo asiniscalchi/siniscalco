@@ -5766,8 +5766,10 @@ async fn oldest_transaction_edit_under_one_second() {
 
 #[tokio::test]
 async fn read_then_write_upserts_wait_for_the_active_writer() {
-    let file = NamedTempFile::new().unwrap();
-    let pool = crate::db::connect_db_file(file.path()).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let pool = crate::db::connect_db_file(dir.path().join("test.sqlite"))
+        .await
+        .unwrap();
     let mut writer = pool.begin().await.unwrap();
     sqlx::query("UPDATE fx_rates SET rate = rate")
         .execute(&mut *writer)
@@ -5800,4 +5802,119 @@ async fn read_then_write_upserts_wait_for_the_active_writer() {
         (UpsertOutcome::Created, UpsertOutcome::Updated)
             | (UpsertOutcome::Updated, UpsertOutcome::Created)
     ));
+}
+
+async fn seed_stale_snapshots(pool: &sqlx::SqlitePool) {
+    for day in 1..=3 {
+        insert_portfolio_snapshot_if_missing(
+            pool,
+            amt("999"),
+            Currency::Eur,
+            &format!("2026-01-0{day}T12:00:00Z"),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+async fn assert_history(pool: &sqlx::SqlitePool, expected: [&str; 3]) {
+    let values: Vec<_> = list_portfolio_snapshots(pool, Currency::Eur)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.total_value)
+        .collect();
+    assert_eq!(values, expected.map(amt));
+}
+
+#[tokio::test]
+async fn trade_history_starts_at_the_earlier_date_when_moving_in_either_direction() {
+    let pool = test_pool().await;
+    let (account, asset) = opening_fx_fixture(&pool).await;
+    upsert_asset_price(
+        &pool,
+        UpsertAssetPriceInput {
+            asset_id: asset,
+            price: asset_unit_price("2"),
+            currency: Currency::Eur,
+            as_of: "2026-01-01T00:00:00Z".into(),
+        },
+    )
+    .await
+    .unwrap();
+    seed_stale_snapshots(&pool).await;
+    let opening = |date| opening_fx_input(account, asset, date, Currency::Eur);
+    let trade = create_asset_transaction(&pool, opening("2026-01-02"))
+        .await
+        .unwrap();
+    assert_history(&pool, ["999", "60", "60"]).await;
+
+    super::update_asset_transaction(&pool, trade.id, opening("2026-01-03"))
+        .await
+        .unwrap();
+    assert_history(&pool, ["999", "0", "60"]).await;
+    super::update_asset_transaction(&pool, trade.id, opening("2026-01-02"))
+        .await
+        .unwrap();
+    assert_history(&pool, ["999", "60", "60"]).await;
+    super::delete_asset_transaction(&pool, trade.id)
+        .await
+        .unwrap();
+    assert_history(&pool, ["999", "0", "0"]).await;
+}
+
+#[tokio::test]
+async fn rejected_and_failed_writes_leave_history_untouched_and_release_the_lock() {
+    let pool = test_pool().await;
+    let (account, asset) = opening_fx_fixture(&pool).await;
+    seed_stale_snapshots(&pool).await;
+    let mut sell = opening_fx_input(account, asset, "2026-01-02", Currency::Eur);
+    sell.transaction_type = AssetTransactionType::Sell;
+    assert!(matches!(
+        create_asset_transaction(&pool, sell).await,
+        Err(StorageError::Validation(_))
+    ));
+    assert_history(&pool, ["999"; 3]).await;
+
+    let deposit = |account_id| CreateCashMovementInput {
+        account_id,
+        currency: Currency::Eur,
+        amount: amt("100"),
+        date: trade_date("2026-01-02"),
+        notes: None,
+    };
+    assert!(matches!(
+        create_cash_movement(&pool, deposit(account_id(999))).await,
+        Err(StorageError::Database(_))
+    ));
+    assert_history(&pool, ["999"; 3]).await;
+    create_cash_movement(&pool, deposit(account)).await.unwrap();
+    assert_history(&pool, ["999", "100", "100"]).await;
+}
+
+#[tokio::test]
+async fn transfer_creation_and_deletion_refresh_only_from_the_transfer_date() {
+    let pool = test_pool().await;
+    let account = opening_fx_account(&pool, "Bank").await;
+    seed_balance(&pool, account, Currency::Eur, amt("100")).await;
+    seed_stale_snapshots(&pool).await;
+    let other = opening_fx_account(&pool, "Other").await;
+    let transfer = create_transfer(
+        &pool,
+        CreateTransferInput {
+            from_account_id: account,
+            to_account_id: other,
+            from_currency: Currency::Eur,
+            from_amount: amt("50"),
+            to_currency: Currency::Eur,
+            to_amount: amt("45"),
+            transfer_date: trade_date("2026-01-03"),
+            notes: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_history(&pool, ["999", "999", "95"]).await;
+    delete_transfer(&pool, transfer.id).await.unwrap();
+    assert_history(&pool, ["999", "999", "100"]).await;
 }
