@@ -118,7 +118,9 @@ async fn list_tools_returns_remaining_tool_set() {
             "delete_transfer",
             "list_accounts",
             "list_assets",
+            "list_monthly_spending",
             "list_transactions",
+            "set_monthly_spending",
             "update_transaction",
         ]
     );
@@ -188,6 +190,10 @@ fn parse_resource_uri_recognises_supported_schemes() {
         parse_resource_uri("portfolio://allocation"),
         Some(ResourceRef::PortfolioAllocation)
     );
+    assert_eq!(
+        parse_resource_uri("portfolio://spending"),
+        Some(ResourceRef::PortfolioSpending)
+    );
 }
 
 #[test]
@@ -234,6 +240,7 @@ async fn list_resources_includes_accounts_assets_and_portfolio_singletons() {
     assert!(uris.contains(&"portfolio://summary"), "{uris:?}");
     assert!(uris.contains(&"portfolio://snapshots"), "{uris:?}");
     assert!(uris.contains(&"portfolio://allocation"), "{uris:?}");
+    assert!(uris.contains(&"portfolio://spending"), "{uris:?}");
 }
 
 #[tokio::test]
@@ -960,4 +967,299 @@ async fn opening_update_tool_surfaces_position_validation_error() {
         text_of(&result),
         "Error: opening position can only be recorded when there is no existing position"
     );
+}
+
+// ── Monthly spending tests ────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn set_and_read_back_monthly_spending_via_tool_and_resource() {
+    let pool = test_pool().await;
+    let server = PortfolioServer::new(pool);
+
+    let empty = server
+        .list_monthly_spending(Parameters(ListMonthlySpendingArgs { limit: None }))
+        .await;
+    assert!(!empty.is_error.unwrap_or(false));
+    assert_eq!(text_of(&empty), "No monthly spending recorded.");
+
+    let set_feb = server
+        .set_monthly_spending(Parameters(SetMonthlySpendingArgs {
+            month: "2026-02".to_string(),
+            currency: "EUR".to_string(),
+            is_complete: true,
+            categories: vec![
+                MonthlySpendingCategoryArg {
+                    category: "Housing".to_string(),
+                    amount: "950.00".to_string(),
+                },
+                MonthlySpendingCategoryArg {
+                    category: "Groceries".to_string(),
+                    amount: "320.45".to_string(),
+                },
+            ],
+        }))
+        .await;
+    assert!(!set_feb.is_error.unwrap_or(false), "{}", text_of(&set_feb));
+    assert!(
+        text_of(&set_feb).contains("2026-02")
+            && text_of(&set_feb).contains("1270.450000 EUR")
+            && text_of(&set_feb).contains("complete"),
+        "{}",
+        text_of(&set_feb)
+    );
+
+    let set_mar = server
+        .set_monthly_spending(Parameters(SetMonthlySpendingArgs {
+            month: "2026-03".to_string(),
+            currency: "CHF".to_string(),
+            is_complete: false,
+            categories: vec![
+                MonthlySpendingCategoryArg {
+                    category: "Transport".to_string(),
+                    amount: "180.50".to_string(),
+                },
+                MonthlySpendingCategoryArg {
+                    category: "Travel".to_string(),
+                    amount: "-45.25".to_string(),
+                },
+            ],
+        }))
+        .await;
+    assert!(!set_mar.is_error.unwrap_or(false), "{}", text_of(&set_mar));
+    assert!(
+        text_of(&set_mar).contains("partial"),
+        "{}",
+        text_of(&set_mar)
+    );
+
+    let listed = server
+        .list_monthly_spending(Parameters(ListMonthlySpendingArgs { limit: None }))
+        .await;
+    assert!(!listed.is_error.unwrap_or(false));
+    let listed_text = text_of(&listed);
+    assert!(
+        listed_text.contains("2026-03 (CHF, partial) total=135.250000 CHF"),
+        "{listed_text}"
+    );
+    assert!(
+        listed_text.contains("- Transport: 180.500000 CHF"),
+        "{listed_text}"
+    );
+    assert!(
+        listed_text.contains("- Travel: -45.250000 CHF"),
+        "{listed_text}"
+    );
+    assert!(
+        listed_text.contains("2026-02 (EUR, complete) total=1270.450000 EUR"),
+        "{listed_text}"
+    );
+
+    let limited = server
+        .list_monthly_spending(Parameters(ListMonthlySpendingArgs { limit: Some(1) }))
+        .await;
+    assert!(text_of(&limited).contains("2026-03"));
+    assert!(!text_of(&limited).contains("2026-02"));
+
+    let resource = server
+        .read_resource_by_uri("portfolio://spending")
+        .await
+        .unwrap();
+    let ResourceContents::TextResourceContents {
+        text, mime_type, ..
+    } = &resource.contents[0]
+    else {
+        panic!("expected text contents");
+    };
+    assert_eq!(mime_type.as_deref(), Some(RESOURCE_MIME_TYPE));
+    let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
+    let months = parsed["months"].as_array().unwrap();
+    assert_eq!(months.len(), 2);
+    assert_eq!(months[0]["month"], "2026-03");
+    assert_eq!(months[0]["currency"], "CHF");
+    assert_eq!(months[0]["is_complete"], false);
+    assert_eq!(months[0]["total"], "135.25");
+    assert_eq!(months[0]["categories"][0]["category"], "Transport");
+    assert_eq!(months[0]["categories"][0]["amount"], "180.5");
+    assert_eq!(months[0]["categories"][1]["category"], "Travel");
+    assert_eq!(months[0]["categories"][1]["amount"], "-45.25");
+    assert_eq!(months[1]["month"], "2026-02");
+    assert_eq!(months[1]["is_complete"], true);
+    assert_eq!(months[1]["total"], "1270.45");
+}
+
+#[tokio::test]
+async fn set_monthly_spending_replaces_month_and_keeps_other_months_on_invalid_update() {
+    let pool = test_pool().await;
+    let server = PortfolioServer::new(pool);
+
+    server
+        .set_monthly_spending(Parameters(SetMonthlySpendingArgs {
+            month: "2026-01".to_string(),
+            currency: "EUR".to_string(),
+            is_complete: true,
+            categories: vec![
+                MonthlySpendingCategoryArg {
+                    category: "Housing".to_string(),
+                    amount: "1000".to_string(),
+                },
+                MonthlySpendingCategoryArg {
+                    category: "Dining".to_string(),
+                    amount: "200".to_string(),
+                },
+            ],
+        }))
+        .await;
+
+    // Replace 2026-01: Dining disappears.
+    let replaced = server
+        .set_monthly_spending(Parameters(SetMonthlySpendingArgs {
+            month: "2026-01".to_string(),
+            currency: "EUR".to_string(),
+            is_complete: true,
+            categories: vec![MonthlySpendingCategoryArg {
+                category: "Housing".to_string(),
+                amount: "1050".to_string(),
+            }],
+        }))
+        .await;
+    assert!(
+        !replaced.is_error.unwrap_or(false),
+        "{}",
+        text_of(&replaced)
+    );
+
+    // Invalid attempt on 2026-01 (malformed amount) must leave 2026-01 intact.
+    let invalid = server
+        .set_monthly_spending(Parameters(SetMonthlySpendingArgs {
+            month: "2026-01".to_string(),
+            currency: "EUR".to_string(),
+            is_complete: false,
+            categories: vec![
+                MonthlySpendingCategoryArg {
+                    category: "Housing".to_string(),
+                    amount: "999".to_string(),
+                },
+                MonthlySpendingCategoryArg {
+                    category: "Bad".to_string(),
+                    amount: "not-a-number".to_string(),
+                },
+            ],
+        }))
+        .await;
+    assert!(invalid.is_error.unwrap_or(false));
+    assert!(text_of(&invalid).contains("amount must match a signed 6-decimal value"));
+
+    let listed = server
+        .list_monthly_spending(Parameters(ListMonthlySpendingArgs { limit: None }))
+        .await;
+    let text = text_of(&listed);
+    assert!(text.contains("Housing: 1050.000000 EUR"), "{text}");
+    assert!(!text.contains("Dining"), "{text}");
+    assert!(!text.contains("999"), "{text}");
+}
+
+#[tokio::test]
+async fn set_monthly_spending_rejects_all_invalid_inputs_with_clear_messages() {
+    let pool = test_pool().await;
+    let server = PortfolioServer::new(pool);
+
+    let cases: Vec<(SetMonthlySpendingArgs, &str)> = vec![
+        (
+            SetMonthlySpendingArgs {
+                month: "2026-13".to_string(),
+                currency: "EUR".to_string(),
+                is_complete: true,
+                categories: vec![MonthlySpendingCategoryArg {
+                    category: "Food".to_string(),
+                    amount: "10".to_string(),
+                }],
+            },
+            "month must use YYYY-MM",
+        ),
+        (
+            SetMonthlySpendingArgs {
+                month: "2026-03".to_string(),
+                currency: "JPY".to_string(),
+                is_complete: true,
+                categories: vec![MonthlySpendingCategoryArg {
+                    category: "Food".to_string(),
+                    amount: "10".to_string(),
+                }],
+            },
+            "currency must be one of: EUR, USD, GBP, CHF",
+        ),
+        (
+            SetMonthlySpendingArgs {
+                month: "2026-03".to_string(),
+                currency: "EUR".to_string(),
+                is_complete: true,
+                categories: vec![],
+            },
+            "categories must not be empty",
+        ),
+        (
+            SetMonthlySpendingArgs {
+                month: "2026-03".to_string(),
+                currency: "EUR".to_string(),
+                is_complete: true,
+                categories: vec![MonthlySpendingCategoryArg {
+                    category: "  ".to_string(),
+                    amount: "10".to_string(),
+                }],
+            },
+            "category must not be empty",
+        ),
+        (
+            SetMonthlySpendingArgs {
+                month: "2026-03".to_string(),
+                currency: "EUR".to_string(),
+                is_complete: true,
+                categories: vec![
+                    MonthlySpendingCategoryArg {
+                        category: "Food".to_string(),
+                        amount: "10".to_string(),
+                    },
+                    MonthlySpendingCategoryArg {
+                        category: "food".to_string(),
+                        amount: "20".to_string(),
+                    },
+                ],
+            },
+            "categories must not contain duplicates",
+        ),
+        (
+            SetMonthlySpendingArgs {
+                month: "2026-03".to_string(),
+                currency: "EUR".to_string(),
+                is_complete: true,
+                categories: vec![MonthlySpendingCategoryArg {
+                    category: "Food".to_string(),
+                    amount: "12.1234567".to_string(),
+                }],
+            },
+            "amount must match a signed 6-decimal value",
+        ),
+    ];
+
+    for (args, expected_error) in cases {
+        let result = server.set_monthly_spending(Parameters(args)).await;
+        assert!(
+            result.is_error.unwrap_or(false),
+            "expected error: {expected_error}"
+        );
+        assert!(
+            text_of(&result).contains(expected_error),
+            "got: {}, expected substring: {expected_error}",
+            text_of(&result)
+        );
+    }
+
+    // Reject float JSON amounts at deserialization level (amounts must be strings).
+    let float_json = r#"{
+        "month": "2026-03",
+        "currency": "EUR",
+        "is_complete": true,
+        "categories": [{"category": "Food", "amount": 12.34}]
+    }"#;
+    assert!(serde_json::from_str::<SetMonthlySpendingArgs>(float_json).is_err());
 }

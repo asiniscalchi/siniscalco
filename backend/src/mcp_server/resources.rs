@@ -12,7 +12,8 @@ use crate::{
     storage::{
         AccountId, AssetId, StorageError, get_account, get_asset, get_portfolio_summary,
         list_account_balances, list_account_positions, list_accounts, list_assets,
-        list_portfolio_allocation, list_portfolio_snapshots, list_transfers_by_account,
+        list_monthly_spending, list_portfolio_allocation, list_portfolio_snapshots,
+        list_transfers_by_account,
     },
 };
 
@@ -78,6 +79,11 @@ impl PortfolioServer {
                 "portfolio_allocation",
                 "Portfolio allocation by asset class",
             ),
+            (
+                "portfolio://spending",
+                "portfolio_spending",
+                "Monthly spending totals by macro category",
+            ),
         ] {
             resources.push(Annotated::new(
                 RawResource::new(uri, name)
@@ -109,6 +115,7 @@ impl PortfolioServer {
             ResourceRef::PortfolioAllocation => {
                 read_portfolio_allocation_resource(&self.pool).await?
             }
+            ResourceRef::PortfolioSpending => read_portfolio_spending_resource(&self.pool).await?,
         };
         Ok(ReadResourceResult::new(vec![
             ResourceContents::text(payload, uri.to_string()).with_mime_type(RESOURCE_MIME_TYPE),
@@ -150,6 +157,7 @@ pub(super) enum ResourceRef {
     PortfolioSummary,
     PortfolioSnapshots,
     PortfolioAllocation,
+    PortfolioSpending,
 }
 
 pub(super) fn parse_resource_uri(uri: &str) -> Option<ResourceRef> {
@@ -171,6 +179,7 @@ pub(super) fn parse_resource_uri(uri: &str) -> Option<ResourceRef> {
         "portfolio://summary" => Some(ResourceRef::PortfolioSummary),
         "portfolio://snapshots" => Some(ResourceRef::PortfolioSnapshots),
         "portfolio://allocation" => Some(ResourceRef::PortfolioAllocation),
+        "portfolio://spending" => Some(ResourceRef::PortfolioSpending),
         _ => None,
     }
 }
@@ -386,6 +395,39 @@ async fn read_portfolio_allocation_resource(pool: &SqlitePool) -> Result<String,
         "currency": PRODUCT_BASE_CURRENCY.as_str(),
         "is_partial": is_partial,
         "slices": items,
+    });
+    Ok(payload.to_string())
+}
+
+async fn read_portfolio_spending_resource(pool: &SqlitePool) -> Result<String, McpError> {
+    let months = list_monthly_spending(pool, None)
+        .await
+        .map_err(storage_to_mcp)?;
+    let items: Vec<serde_json::Value> = months
+        .into_iter()
+        .map(|m| {
+            let categories: Vec<serde_json::Value> = m
+                .categories
+                .into_iter()
+                .map(|c| {
+                    serde_json::json!({
+                        "category": c.category,
+                        "amount": c.amount.to_string(),
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "month": m.month.as_str(),
+                "currency": m.currency.as_str(),
+                "is_complete": m.is_complete,
+                "total": m.total.to_string(),
+                "updated_at": m.updated_at,
+                "categories": categories,
+            })
+        })
+        .collect();
+    let payload = serde_json::json!({
+        "months": items,
     });
     Ok(payload.to_string())
 }
