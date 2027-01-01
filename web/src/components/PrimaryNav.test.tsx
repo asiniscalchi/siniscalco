@@ -1,0 +1,465 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { PrimaryNav, type PrimaryNavItem } from "./PrimaryNav";
+
+const DEFAULT_ITEMS: PrimaryNavItem[] = [
+  { label: "Portfolio", to: "/portfolio" },
+  { label: "Spending", to: "/spending" },
+  { label: "Activity", to: "/activity" },
+  { label: "Assets", to: "/assets" },
+  { label: "Accounts", to: "/accounts" },
+];
+
+type ControlledResizeObserverRecord = {
+  callback: ResizeObserverCallback;
+  targets: Set<Element>;
+};
+
+let resizeObservers: ControlledResizeObserverRecord[] = [];
+let availableWidth = 600;
+let requiredWidth = 340;
+
+class ControlledResizeObserver {
+  private record: ControlledResizeObserverRecord;
+
+  constructor(callback: ResizeObserverCallback) {
+    this.record = { callback, targets: new Set() };
+    resizeObservers.push(this.record);
+  }
+
+  observe(target: Element) {
+    this.record.targets.add(target);
+  }
+
+  unobserve(target: Element) {
+    this.record.targets.delete(target);
+  }
+
+  disconnect() {
+    this.record.targets.clear();
+  }
+}
+
+function triggerResize() {
+  act(() => {
+    for (const observer of resizeObservers) {
+      if (observer.targets.size === 0) continue;
+      const entries = Array.from(observer.targets).map(
+        (target) => ({ target }) as ResizeObserverEntry,
+      );
+      observer.callback(entries, {} as ResizeObserver);
+    }
+  });
+}
+
+function mockElementWidths() {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      let width = 0;
+      if (this.tagName === "NAV") {
+        width = availableWidth;
+      } else if (this.dataset.testid === "primary-nav-measure") {
+        width = requiredWidth;
+      }
+      return {
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        bottom: 40,
+        right: width,
+        width,
+        height: 40,
+        toJSON: () => ({}),
+      };
+    },
+  );
+}
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location-pathname">{location.pathname}</div>;
+}
+
+function renderNav(
+  initialEntries: string[] = ["/portfolio"],
+  items: readonly PrimaryNavItem[] = DEFAULT_ITEMS,
+) {
+  return render(
+    <MemoryRouter initialEntries={initialEntries}>
+      <PrimaryNav items={items} />
+      <Routes>
+        <Route path="*" element={<LocationProbe />} />
+      </Routes>
+      <button type="button">Outside control</button>
+    </MemoryRouter>,
+  );
+}
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  );
+}
+
+describe("PrimaryNav", () => {
+  beforeEach(() => {
+    resizeObservers = [];
+    availableWidth = 600;
+    requiredWidth = 340;
+    vi.stubGlobal("ResizeObserver", ControlledResizeObserver);
+    mockElementWidths();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("shows all entries inline without a menu button when they fit on one row", () => {
+    availableWidth = 340;
+    requiredWidth = 340;
+
+    renderNav(["/accounts"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    expect(nav.className).not.toContain("overflow-x-auto");
+    expect(within(nav).queryByRole("button")).toBeNull();
+
+    for (const item of DEFAULT_ITEMS) {
+      const link = within(nav).getByRole("link", { name: item.label });
+      expect(link.className).not.toContain("truncate");
+      expect(link.className).not.toContain("hidden");
+    }
+
+    expect(
+      within(nav)
+        .getByRole("link", { name: "Accounts" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
+
+    const focusable = getFocusableElements(nav);
+    expect(focusable).toHaveLength(DEFAULT_ITEMS.length);
+  });
+
+  it("switches to a menu button with the current page name when entries do not fit", () => {
+    availableWidth = 339;
+    requiredWidth = 340;
+
+    renderNav(["/spending"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const button = within(nav).getByRole("button", { name: "Navigation menu" });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(button.className).toContain("size-11");
+
+    expect(within(nav).getByText("Spending")).toBeTruthy();
+
+    // Non-visible entries must not be rendered as links or reachable via Tab
+    expect(within(nav).queryAllByRole("link")).toHaveLength(0);
+    expect(getFocusableElements(nav)).toEqual([button]);
+  });
+
+  it("shows Accounts as the current page label on nested account pages", () => {
+    availableWidth = 180;
+    requiredWidth = 340;
+
+    const first = renderNav(["/accounts/42"]);
+    let nav = screen.getByRole("navigation", { name: "Primary" });
+    expect(within(nav).getByText("Accounts")).toBeTruthy();
+    first.unmount();
+
+    renderNav(["/accounts/new"]);
+    nav = screen.getByRole("navigation", { name: "Primary" });
+    expect(within(nav).getByText("Accounts")).toBeTruthy();
+  });
+
+  it("shows the menu button alone on non-main pages like todos and settings", () => {
+    availableWidth = 180;
+    requiredWidth = 340;
+
+    const todosView = renderNav(["/todos"]);
+    let nav = screen.getByRole("navigation", { name: "Primary" });
+    expect(
+      within(nav).getByRole("button", { name: "Navigation menu" }),
+    ).toBeTruthy();
+    for (const item of DEFAULT_ITEMS) {
+      expect(within(nav).queryByText(item.label)).toBeNull();
+    }
+    todosView.unmount();
+
+    renderNav(["/settings"]);
+    nav = screen.getByRole("navigation", { name: "Primary" });
+    expect(
+      within(nav).getByRole("button", { name: "Navigation menu" }),
+    ).toBeTruthy();
+    for (const item of DEFAULT_ITEMS) {
+      expect(within(nav).queryByText(item.label)).toBeNull();
+    }
+  });
+
+  it("does not expose hidden measurement probe elements to screen readers or Tab order", () => {
+    availableWidth = 160;
+    requiredWidth = 340;
+
+    renderNav(["/portfolio"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const measureEl = screen.getByTestId("primary-nav-measure");
+    const hiddenWrapper = measureEl.parentElement;
+    expect(hiddenWrapper?.getAttribute("aria-hidden")).toBe("true");
+    expect(hiddenWrapper?.className).toContain("overflow-hidden");
+    expect(getFocusableElements(measureEl)).toHaveLength(0);
+    expect(within(measureEl).queryAllByRole("link")).toHaveLength(0);
+    expect(getFocusableElements(nav)).toHaveLength(1);
+  });
+
+  it("opens the menu with all entries, marks the current one, navigates on selection, and closes", () => {
+    availableWidth = 180;
+    requiredWidth = 340;
+
+    renderNav(["/accounts/7"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const button = within(nav).getByRole("button", { name: "Navigation menu" });
+    const menuId = button.getAttribute("aria-controls");
+    expect(menuId).toBeTruthy();
+    expect(document.getElementById(menuId!)).toBeNull();
+
+    fireEvent.click(button);
+
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    const menu = document.getElementById(menuId!);
+    expect(menu).toBeTruthy();
+    expect(menu!.className).toContain("absolute");
+    expect(menu!.className).toContain("z-50");
+    expect(menu!.className).toContain("bg-background");
+
+    for (const item of DEFAULT_ITEMS) {
+      const link = within(menu!).getByRole("link", { name: item.label });
+      expect(link.className).toContain("min-h-11");
+    }
+
+    const accountsLink = within(menu!).getByRole("link", { name: "Accounts" });
+    expect(accountsLink.getAttribute("aria-current")).toBe("page");
+    expect(accountsLink.className).toContain("bg-muted");
+
+    const portfolioLink = within(menu!).getByRole("link", {
+      name: "Portfolio",
+    });
+    expect(portfolioLink.getAttribute("aria-current")).toBeNull();
+
+    fireEvent.click(portfolioLink);
+
+    expect(screen.getByTestId("location-pathname").textContent).toBe(
+      "/portfolio",
+    );
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(menuId!)).toBeNull();
+    expect(within(nav).getByText("Portfolio")).toBeTruthy();
+    expect(within(nav).queryAllByRole("link")).toHaveLength(0);
+  });
+
+  it("closes the menu when clicking the already-active entry", () => {
+    availableWidth = 180;
+    requiredWidth = 340;
+
+    renderNav(["/spending"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const button = within(nav).getByRole("button", { name: "Navigation menu" });
+    fireEvent.click(button);
+
+    const menuId = button.getAttribute("aria-controls")!;
+    const menu = document.getElementById(menuId)!;
+    fireEvent.click(within(menu).getByRole("link", { name: "Spending" }));
+
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(menuId)).toBeNull();
+  });
+
+  it("closes the menu on Escape and returns focus to the menu button", () => {
+    availableWidth = 180;
+    requiredWidth = 340;
+
+    renderNav(["/portfolio"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const button = within(nav).getByRole("button", { name: "Navigation menu" });
+    fireEvent.click(button);
+
+    const menuId = button.getAttribute("aria-controls")!;
+    const menu = document.getElementById(menuId)!;
+    const assetsLink = within(menu).getByRole("link", { name: "Assets" });
+    assetsLink.focus();
+    expect(document.activeElement).toBe(assetsLink);
+
+    fireEvent.keyDown(assetsLink, { key: "Escape" });
+
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(menuId)).toBeNull();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("closes the menu when tapping or clicking outside it", () => {
+    availableWidth = 180;
+    requiredWidth = 340;
+
+    renderNav(["/portfolio"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const button = within(nav).getByRole("button", { name: "Navigation menu" });
+    const outsideButton = screen.getByRole("button", {
+      name: "Outside control",
+    });
+
+    // Pointer interaction (touch / mouse)
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.pointerDown(outsideButton);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+
+    // Mouse fallback
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.mouseDown(outsideButton);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+
+    // Clicking the button again toggles closed
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("closes the menu when keyboard focus moves outside the navigation", () => {
+    availableWidth = 180;
+    requiredWidth = 340;
+
+    renderNav(["/portfolio"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const button = within(nav).getByRole("button", { name: "Navigation menu" });
+    const outsideButton = screen.getByRole("button", {
+      name: "Outside control",
+    });
+
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+
+    const menuId = button.getAttribute("aria-controls")!;
+    const menu = document.getElementById(menuId)!;
+    const lastLink = within(menu).getByRole("link", { name: "Accounts" });
+    lastLink.focus();
+
+    fireEvent.blur(lastLink, { relatedTarget: outsideButton });
+
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(menuId)).toBeNull();
+  });
+
+  it("responds to window resize and orientationchange events", () => {
+    availableWidth = 500;
+    requiredWidth = 340;
+
+    renderNav(["/portfolio"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    expect(within(nav).queryByRole("button")).toBeNull();
+
+    availableWidth = 200;
+    fireEvent(window, new Event("orientationchange"));
+
+    expect(
+      within(nav).getByRole("button", { name: "Navigation menu" }),
+    ).toBeTruthy();
+
+    availableWidth = 500;
+    fireEvent(window, new Event("resize"));
+
+    expect(within(nav).queryByRole("button")).toBeNull();
+  });
+
+  it("follows resize and orientation changes and closes the menu when entries fit again", () => {
+    availableWidth = 500;
+    requiredWidth = 340;
+
+    renderNav(["/activity"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    expect(within(nav).queryByRole("button")).toBeNull();
+    expect(within(nav).getAllByRole("link")).toHaveLength(5);
+
+    // Shrink viewport -> switches to menu button
+    availableWidth = 220;
+    triggerResize();
+
+    const button = within(nav).getByRole("button", { name: "Navigation menu" });
+    expect(within(nav).getByText("Activity")).toBeTruthy();
+    expect(within(nav).queryAllByRole("link")).toHaveLength(0);
+
+    // Open menu
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(within(nav).getAllByRole("link")).toHaveLength(5);
+
+    // Widen viewport so entries fit again -> menu closes and inline entries return
+    availableWidth = 420;
+    triggerResize();
+
+    expect(within(nav).queryByRole("button")).toBeNull();
+    expect(within(nav).getAllByRole("link")).toHaveLength(5);
+
+    // Shrink again -> menu must remain closed
+    availableWidth = 220;
+    triggerResize();
+
+    const buttonAgain = within(nav).getByRole("button", {
+      name: "Navigation menu",
+    });
+    expect(buttonAgain.getAttribute("aria-expanded")).toBe("false");
+    expect(within(nav).queryAllByRole("link")).toHaveLength(0);
+  });
+
+  it("adapts automatically when navigation entries are added or renamed", () => {
+    availableWidth = 380;
+    requiredWidth = 340;
+
+    const { rerender } = renderNav(["/portfolio"], DEFAULT_ITEMS);
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    expect(within(nav).queryByRole("button")).toBeNull();
+
+    // Adding a sixth entry increases required width beyond available space
+    const expandedItems: PrimaryNavItem[] = [
+      ...DEFAULT_ITEMS,
+      { label: "Reports", to: "/reports" },
+    ];
+    requiredWidth = 420;
+
+    rerender(
+      <MemoryRouter initialEntries={["/portfolio"]}>
+        <PrimaryNav items={expandedItems} />
+        <Routes>
+          <Route path="*" element={<LocationProbe />} />
+        </Routes>
+        <button type="button">Outside control</button>
+      </MemoryRouter>,
+    );
+
+    const button = within(nav).getByRole("button", { name: "Navigation menu" });
+    fireEvent.click(button);
+    expect(within(nav).getByRole("link", { name: "Reports" })).toBeTruthy();
+  });
+});
