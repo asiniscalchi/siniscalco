@@ -765,43 +765,45 @@ export function SpendingTrendCard({
           </div>
         ) : null}
 
-        <table className="sr-only" data-testid="spending-trend-table">
-          <caption>
-            Monthly spending trend
-            {averageLine
-              ? ` (average ${formatMoney(averageLine.amount, averageLine.currency, hideValues).text} per month)`
-              : ""}
-          </caption>
-          <thead>
-            <tr>
-              <th scope="col">Month</th>
-              <th scope="col">Status</th>
-              <th scope="col">Total</th>
-              <th scope="col">Ordinary</th>
-              <th scope="col">Exceptional</th>
-            </tr>
-          </thead>
-          <tbody>
-            {chartData.map((item) => (
-              <tr key={item.month}>
-                <td>{formatSpendingMonth(item.month)}</td>
-                <td>{item.isPartial ? "Partial" : "Complete"}</td>
-                <td>
-                  {formatMoney(item.total, item.currency, hideValues).text}
-                </td>
-                <td>
-                  {formatMoney(item.ordinary, item.currency, hideValues).text}
-                </td>
-                <td>
-                  {
-                    formatMoney(item.exceptional, item.currency, hideValues)
-                      .text
-                  }
-                </td>
+        <div className="sr-only">
+          <table data-testid="spending-trend-table">
+            <caption>
+              Monthly spending trend
+              {averageLine
+                ? ` (average ${formatMoney(averageLine.amount, averageLine.currency, hideValues).text} per month)`
+                : ""}
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Month</th>
+                <th scope="col">Status</th>
+                <th scope="col">Total</th>
+                <th scope="col">Ordinary</th>
+                <th scope="col">Exceptional</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {chartData.map((item) => (
+                <tr key={item.month}>
+                  <td>{formatSpendingMonth(item.month)}</td>
+                  <td>{item.isPartial ? "Partial" : "Complete"}</td>
+                  <td>
+                    {formatMoney(item.total, item.currency, hideValues).text}
+                  </td>
+                  <td>
+                    {formatMoney(item.ordinary, item.currency, hideValues).text}
+                  </td>
+                  <td>
+                    {
+                      formatMoney(item.exceptional, item.currency, hideValues)
+                        .text
+                    }
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </CardContent>
     </Card>
   );

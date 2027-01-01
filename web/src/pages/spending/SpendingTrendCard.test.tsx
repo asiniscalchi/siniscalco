@@ -710,4 +710,22 @@ describe("SpendingTrendCard", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("wraps the screen-reader table in an sr-only block container so the table itself does not widen the page", () => {
+    const months = [
+      makeMonth("2026-03", [makeCategory("Housing", "1400.000000")]),
+    ];
+
+    const { container } = renderTrendCard(months);
+
+    const table = screen.getByTestId("spending-trend-table");
+    expect(table.tagName.toLowerCase()).toBe("table");
+    expect(table.classList.contains("sr-only")).toBe(false);
+    expect(container.querySelector("table.sr-only")).toBeNull();
+
+    const wrapper = table.parentElement;
+    expect(wrapper?.tagName.toLowerCase()).toBe("div");
+    expect(wrapper?.classList.contains("sr-only")).toBe(true);
+    expect(within(table).getByText("Mar 2026")).toBeTruthy();
+  });
 });
