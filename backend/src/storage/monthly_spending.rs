@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use sqlx::{Row, SqlitePool};
 
@@ -114,52 +114,27 @@ pub async fn list_monthly_spending(
         return Ok(Vec::new());
     }
 
-    let month_rows = match limit {
+    let rows = match limit {
         Some(n) => {
             let limit_i64 = i64::try_from(n).unwrap_or(i64::MAX);
             sqlx::query(
                 r#"
-                SELECT month, currency_code, is_complete, updated_at
-                FROM monthly_spending
-                ORDER BY month DESC
-                LIMIT ?
-                "#,
-            )
-            .bind(limit_i64)
-            .fetch_all(pool)
-            .await?
-        }
-        None => {
-            sqlx::query(
-                r#"
-                SELECT month, currency_code, is_complete, updated_at
-                FROM monthly_spending
-                ORDER BY month DESC
-                "#,
-            )
-            .fetch_all(pool)
-            .await?
-        }
-    };
-
-    if month_rows.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let category_rows = match limit {
-        Some(n) => {
-            let limit_i64 = i64::try_from(n).unwrap_or(i64::MAX);
-            sqlx::query(
-                r#"
-                SELECT month, category, amount
-                FROM monthly_spending_categories
-                WHERE month IN (
-                    SELECT month
+                WITH selected_months AS (
+                    SELECT month, currency_code, is_complete, updated_at
                     FROM monthly_spending
                     ORDER BY month DESC
                     LIMIT ?
                 )
-                ORDER BY month DESC, amount DESC, category ASC
+                SELECT
+                    m.month,
+                    m.currency_code,
+                    m.is_complete,
+                    m.updated_at,
+                    c.category,
+                    c.amount
+                FROM selected_months m
+                LEFT JOIN monthly_spending_categories c ON c.month = m.month
+                ORDER BY m.month DESC, c.amount DESC, c.category ASC
                 "#,
             )
             .bind(limit_i64)
@@ -169,9 +144,16 @@ pub async fn list_monthly_spending(
         None => {
             sqlx::query(
                 r#"
-                SELECT month, category, amount
-                FROM monthly_spending_categories
-                ORDER BY month DESC, amount DESC, category ASC
+                SELECT
+                    m.month,
+                    m.currency_code,
+                    m.is_complete,
+                    m.updated_at,
+                    c.category,
+                    c.amount
+                FROM monthly_spending m
+                LEFT JOIN monthly_spending_categories c ON c.month = m.month
+                ORDER BY m.month DESC, c.amount DESC, c.category ASC
                 "#,
             )
             .fetch_all(pool)
@@ -179,46 +161,54 @@ pub async fn list_monthly_spending(
         }
     };
 
-    let mut categories_by_month: HashMap<String, Vec<MonthlySpendingCategoryRecord>> =
-        HashMap::with_capacity(month_rows.len());
+    let mut result: Vec<MonthlySpendingMonthRecord> = Vec::new();
+    for row in rows {
+        let month_str: String = row.get("month");
+        let is_new_month = result
+            .last()
+            .is_none_or(|current| current.month.as_str() != month_str);
 
-    for row in category_rows {
-        let month: String = row.get("month");
-        let category: String = row.get("category");
-        let amount = Amount::from_scaled_i64(row.get("amount"));
-        categories_by_month
-            .entry(month)
-            .or_default()
-            .push(MonthlySpendingCategoryRecord { category, amount });
+        if is_new_month {
+            let month = SpendingMonth::try_from(month_str.as_str())?;
+            let currency_str: String = row.get("currency_code");
+            let currency = Currency::try_from(currency_str.as_str())?;
+            let is_complete = row.get::<i64, _>("is_complete") == 1;
+            let updated_at: String = row.get("updated_at");
+
+            result.push(MonthlySpendingMonthRecord {
+                month,
+                currency,
+                is_complete,
+                total: Amount::from_scaled_i64(0),
+                updated_at,
+                categories: Vec::new(),
+            });
+        }
+
+        if let (Some(category), Some(amount_scaled)) = (
+            row.get::<Option<String>, _>("category"),
+            row.get::<Option<i64>, _>("amount"),
+        ) {
+            let current = result
+                .last_mut()
+                .expect("month record should exist for joined category row");
+            current.categories.push(MonthlySpendingCategoryRecord {
+                category,
+                amount: Amount::from_scaled_i64(amount_scaled),
+            });
+        }
     }
 
-    let mut result = Vec::with_capacity(month_rows.len());
-    for row in month_rows {
-        let month_str: String = row.get("month");
-        let month = SpendingMonth::try_from(month_str.as_str())?;
-        let currency_str: String = row.get("currency_code");
-        let currency = Currency::try_from(currency_str.as_str())?;
-        let is_complete = row.get::<i64, _>("is_complete") == 1;
-        let updated_at: String = row.get("updated_at");
-        let categories = categories_by_month.remove(&month_str).unwrap_or_default();
-
+    for month in &mut result {
         let mut total_scaled: i64 = 0;
-        for category in &categories {
+        for category in &month.categories {
             total_scaled = total_scaled
                 .checked_add(category.amount.as_scaled_i64())
                 .ok_or(StorageError::Internal(
                     "stored monthly spending total exceeds supported range",
                 ))?;
         }
-
-        result.push(MonthlySpendingMonthRecord {
-            month,
-            currency,
-            is_complete,
-            total: Amount::from_scaled_i64(total_scaled),
-            updated_at,
-            categories,
-        });
+        month.total = Amount::from_scaled_i64(total_scaled);
     }
 
     Ok(result)
@@ -582,5 +572,155 @@ mod tests {
                 .unwrap(),
             snapshots_before
         );
+    }
+
+    #[tokio::test]
+    async fn list_monthly_spending_sees_consistent_month_during_concurrent_replacements() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("spending-consistent.sqlite");
+        let pool = crate::db::connect_db_file(&db_path).await.unwrap();
+
+        let state_a = SetMonthlySpendingInput {
+            month: month("2026-02"),
+            currency: Currency::Eur,
+            is_complete: true,
+            categories: vec![cat("Housing", "100.00"), cat("Food", "50.00")],
+        };
+        set_monthly_spending(&pool, state_a).await.unwrap();
+
+        let done = Arc::new(AtomicBool::new(false));
+        let writer_pool = pool.clone();
+        let writer_done = Arc::clone(&done);
+        let writer = tokio::spawn(async move {
+            for i in 0..250 {
+                let input = if i % 2 == 0 {
+                    SetMonthlySpendingInput {
+                        month: month("2026-02"),
+                        currency: Currency::Usd,
+                        is_complete: false,
+                        categories: vec![cat("Travel", "300.00")],
+                    }
+                } else {
+                    SetMonthlySpendingInput {
+                        month: month("2026-02"),
+                        currency: Currency::Eur,
+                        is_complete: true,
+                        categories: vec![cat("Housing", "100.00"), cat("Food", "50.00")],
+                    }
+                };
+                set_monthly_spending(&writer_pool, input).await.unwrap();
+            }
+            writer_done.store(true, Ordering::Release);
+        });
+
+        let expected_a = vec![
+            MonthlySpendingCategoryRecord {
+                category: "Housing".to_string(),
+                amount: amt("100.00"),
+            },
+            MonthlySpendingCategoryRecord {
+                category: "Food".to_string(),
+                amount: amt("50.00"),
+            },
+        ];
+        let expected_b = vec![MonthlySpendingCategoryRecord {
+            category: "Travel".to_string(),
+            amount: amt("300.00"),
+        }];
+
+        let mut reads = 0usize;
+        while !done.load(Ordering::Acquire) || reads < 50 {
+            let limit = if reads % 2 == 0 { None } else { Some(1) };
+            let months = list_monthly_spending(&pool, limit).await.unwrap();
+            assert_eq!(months.len(), 1);
+            let m = &months[0];
+            assert_eq!(m.month, month("2026-02"));
+
+            let matches_a = m.currency == Currency::Eur
+                && m.is_complete
+                && m.total == amt("150.00")
+                && m.categories == expected_a;
+            let matches_b = m.currency == Currency::Usd
+                && !m.is_complete
+                && m.total == amt("300.00")
+                && m.categories == expected_b;
+
+            assert!(
+                matches_a || matches_b,
+                "observed torn monthly spending read (limit={limit:?}): {m:?}"
+            );
+            reads += 1;
+        }
+
+        writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn list_monthly_spending_with_limit_never_returns_month_without_categories() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("spending-limit.sqlite");
+        let pool = crate::db::connect_db_file(&db_path).await.unwrap();
+
+        set_monthly_spending(
+            &pool,
+            SetMonthlySpendingInput {
+                month: month("2000-01"),
+                currency: Currency::Eur,
+                is_complete: true,
+                categories: vec![cat("Housing", "100.00")],
+            },
+        )
+        .await
+        .unwrap();
+
+        let done = Arc::new(AtomicBool::new(false));
+        let writer_pool = pool.clone();
+        let writer_done = Arc::clone(&done);
+        let writer = tokio::spawn(async move {
+            for offset in 1..=200 {
+                let year = 2000 + (offset / 12);
+                let m = (offset % 12) + 1;
+                let month_str = format!("{year:04}-{m:02}");
+                set_monthly_spending(
+                    &writer_pool,
+                    SetMonthlySpendingInput {
+                        month: month(&month_str),
+                        currency: Currency::Eur,
+                        is_complete: true,
+                        categories: vec![cat("Housing", "100.00")],
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            writer_done.store(true, Ordering::Release);
+        });
+
+        let mut reads = 0usize;
+        while !done.load(Ordering::Acquire) || reads < 50 {
+            let limit = if reads % 2 == 0 { Some(1) } else { Some(3) };
+            let months = list_monthly_spending(&pool, limit).await.unwrap();
+            assert!(!months.is_empty());
+            for m in &months {
+                assert!(
+                    !m.categories.is_empty(),
+                    "observed month with no categories under limit={limit:?}: {m:?}"
+                );
+                assert_eq!(m.total, amt("100.00"));
+            }
+            reads += 1;
+        }
+
+        writer.await.unwrap();
     }
 }
