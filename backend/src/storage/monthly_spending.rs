@@ -12,6 +12,14 @@ use super::spending_month::SpendingMonth;
 use super::storage_error::StorageError;
 use super::write::{History, Write};
 
+fn sum_category_amounts(amounts: impl IntoIterator<Item = Amount>) -> Option<Amount> {
+    let mut total: i128 = 0;
+    for amount in amounts {
+        total = total.checked_add(i128::from(amount.as_scaled_i64()))?;
+    }
+    i64::try_from(total).ok().map(Amount::from_scaled_i64)
+}
+
 pub async fn set_monthly_spending(
     pool: &SqlitePool,
     input: SetMonthlySpendingInput,
@@ -22,7 +30,6 @@ pub async fn set_monthly_spending(
 
     let mut seen = HashSet::with_capacity(input.categories.len());
     let mut normalized = Vec::with_capacity(input.categories.len());
-    let mut total_scaled: i64 = 0;
 
     for item in input.categories {
         let name = item.category.trim();
@@ -36,17 +43,15 @@ pub async fn set_monthly_spending(
             ));
         }
 
-        total_scaled = total_scaled
-            .checked_add(item.amount.as_scaled_i64())
-            .ok_or(StorageError::Validation(
-                "monthly spending total exceeds supported range",
-            ))?;
-
         normalized.push(MonthlySpendingCategoryRecord {
             category: name.to_string(),
             amount: item.amount,
         });
     }
+
+    let total = sum_category_amounts(normalized.iter().map(|item| item.amount)).ok_or(
+        StorageError::Validation("monthly spending total exceeds supported range"),
+    )?;
 
     let updated_at = current_utc_timestamp()?;
     let mut tx = Write::begin(pool).await?;
@@ -100,7 +105,7 @@ pub async fn set_monthly_spending(
         month: input.month,
         currency: input.currency,
         is_complete: input.is_complete,
-        total: Amount::from_scaled_i64(total_scaled),
+        total,
         updated_at,
         categories: normalized,
     })
@@ -200,15 +205,10 @@ pub async fn list_monthly_spending(
     }
 
     for month in &mut result {
-        let mut total_scaled: i64 = 0;
-        for category in &month.categories {
-            total_scaled = total_scaled
-                .checked_add(category.amount.as_scaled_i64())
-                .ok_or(StorageError::Internal(
-                    "stored monthly spending total exceeds supported range",
-                ))?;
-        }
-        month.total = Amount::from_scaled_i64(total_scaled);
+        month.total = sum_category_amounts(month.categories.iter().map(|category| category.amount))
+            .ok_or(StorageError::Internal(
+                "stored monthly spending total exceeds supported range",
+            ))?;
     }
 
     Ok(result)
@@ -722,5 +722,107 @@ mod tests {
         }
 
         writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn totals_near_i64_bounds_are_order_independent_on_write_and_read() {
+        let pool = test_pool().await;
+
+        let max_cases = [
+            vec![
+                cat("Big", "9223372036854.775807"),
+                cat("Refund", "-1"),
+                cat("Small", "1"),
+            ],
+            vec![
+                cat("Big", "9223372036854.775807"),
+                cat("Small", "1"),
+                cat("Refund", "-1"),
+            ],
+            vec![
+                cat("Small", "1"),
+                cat("Big", "9223372036854.775807"),
+                cat("Refund", "-1"),
+            ],
+        ];
+
+        for categories in max_cases {
+            let saved = set_monthly_spending(
+                &pool,
+                SetMonthlySpendingInput {
+                    month: month("2026-05"),
+                    currency: Currency::Eur,
+                    is_complete: true,
+                    categories,
+                },
+            )
+            .await
+            .expect("order should not cause false overflow when final total fits i64");
+            assert_eq!(saved.total, amt("9223372036854.775807"));
+
+            let listed = list_monthly_spending(&pool, None)
+                .await
+                .expect("accepted month must always be readable back");
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].total, amt("9223372036854.775807"));
+        }
+
+        let min_cases = [
+            vec![
+                cat("BigNeg", "-9223372036854.775808"),
+                cat("SmallPos", "1"),
+                cat("SmallNeg", "-1"),
+            ],
+            vec![
+                cat("BigNeg", "-9223372036854.775808"),
+                cat("SmallNeg", "-1"),
+                cat("SmallPos", "1"),
+            ],
+        ];
+
+        for categories in min_cases {
+            let saved = set_monthly_spending(
+                &pool,
+                SetMonthlySpendingInput {
+                    month: month("2026-05"),
+                    currency: Currency::Eur,
+                    is_complete: true,
+                    categories,
+                },
+            )
+            .await
+            .expect("order should not cause false underflow when final total fits i64");
+            assert_eq!(saved.total, amt("-9223372036854.775808"));
+
+            let listed = list_monthly_spending(&pool, None)
+                .await
+                .expect("accepted min-boundary month must always be readable back");
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].total, amt("-9223372036854.775808"));
+        }
+
+        for overflow_categories in [
+            vec![cat("Big", "9223372036854.775807"), cat("Small", "1")],
+            vec![
+                cat("BigNeg", "-9223372036854.775808"),
+                cat("SmallNeg", "-1"),
+            ],
+        ] {
+            let err = set_monthly_spending(
+                &pool,
+                SetMonthlySpendingInput {
+                    month: month("2026-06"),
+                    currency: Currency::Eur,
+                    is_complete: true,
+                    categories: overflow_categories,
+                },
+            )
+            .await
+            .expect_err("true out-of-range total must be rejected");
+            assert_eq!(
+                err.to_string(),
+                "monthly spending total exceeds supported range"
+            );
+        }
     }
 }
