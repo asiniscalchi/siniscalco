@@ -3,6 +3,7 @@ import { gql } from "@apollo/client/core";
 import { useApolloClient, useQuery } from "@apollo/client/react";
 import { NavLink, Outlet } from "react-router-dom";
 
+import { PrimaryNav, type PrimaryNavItem } from "@/components/PrimaryNav";
 import { Button } from "@/components/ui/button";
 import { APP_VERSION, getApiBaseUrl, getHealthApiUrl, getVersionApiUrl } from "@/lib/env";
 import {
@@ -18,7 +19,7 @@ import { type AssetsQuery, type TodosNavQuery } from "@/gql/types";
 import { ASSETS_QUERY } from "@/pages/assets/assets-query";
 import { MARKET_DATA_POLL_INTERVAL } from "@/lib/apollo";
 
-const primaryNavItems = [
+const primaryNavItems: readonly PrimaryNavItem[] = [
   { label: "Portfolio", to: "/portfolio" },
   { label: "Spending", to: "/spending" },
   { label: "Activity", to: "/activity" },
@@ -295,33 +296,11 @@ export function AppShell() {
     <>
       <div className="min-h-svh bg-muted/30">
         <header className="sticky top-0 z-50 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-          <div className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-4 py-3 sm:px-6 md:flex-row md:items-center md:justify-between md:gap-6 md:py-4">
-            <nav
-              aria-label="Primary"
-              className="order-2 w-full md:order-1 md:flex-1"
-            >
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5 md:gap-6">
-                {primaryNavItems.map((item) => (
-                  <NavLink
-                    key={item.to}
-                    className={({ isActive }) =>
-                      cn(
-                        "inline-flex items-center whitespace-nowrap border-b-2 px-0.5 py-1 text-sm font-medium transition-colors sm:px-1",
-                        isActive
-                          ? "border-foreground text-foreground"
-                          : "border-transparent text-muted-foreground hover:text-foreground",
-                      )
-                    }
-                    to={item.to}
-                  >
-                    <span>{item.label}</span>
-                  </NavLink>
-                ))}
-              </div>
-            </nav>
+          <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-4 py-3 sm:gap-6 sm:px-6 md:py-4">
+            <PrimaryNav items={primaryNavItems} />
 
-            <div className="order-1 flex shrink-0 flex-col items-end gap-1 md:order-2">
-              <div className="flex items-center gap-2 sm:gap-3">
+            <div className="flex shrink-0 flex-col items-end gap-1">
+              <div className="flex items-center gap-1 sm:gap-3">
                 <NavLink
                   aria-label="Todos"
                   className={({ isActive }) =>
@@ -413,7 +392,7 @@ export function AppShell() {
                   {apiBaseUrl}
                 </span>
               ) : (
-                <span className="text-[0.65rem] leading-none text-muted-foreground tabular-nums">
+                <span className="max-w-36 truncate text-[0.65rem] leading-none text-muted-foreground tabular-nums sm:max-w-none">
                   {backendVersion ? `api ${backendVersion}` : null}
                   {backendVersion ? " · " : null}
                   {`ui ${APP_VERSION}`}
