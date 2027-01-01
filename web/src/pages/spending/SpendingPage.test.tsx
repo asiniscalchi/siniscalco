@@ -2,6 +2,7 @@ import {
   ApolloClient,
   HttpLink,
   InMemoryCache,
+  NetworkStatus,
 } from "@apollo/client";
 import { ApolloProvider } from "@apollo/client/react";
 import {
@@ -18,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UiStateProvider } from "@/lib/ui-state-provider";
 
 import { SpendingPage } from ".";
+import { MONTHLY_SPENDING_MAX_MONTHS } from "./spending-queries";
 
 function createTestClient() {
   return new ApolloClient({
@@ -47,6 +49,18 @@ function gqlResponse(data: unknown) {
       headers: { "Content-Type": "application/json" },
     }),
   );
+}
+
+function getActiveQuery(client: ApolloClient, queryName: string) {
+  return [...client.getObservableQueries("active")].find(
+    (q) => q.queryName === queryName,
+  );
+}
+
+async function flushReactUpdates() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 }
 
 const sampleRunway = {
@@ -123,15 +137,21 @@ describe("SpendingPage", () => {
 
     expect(screen.getByTestId("spending-loading-state")).toBeTruthy();
     expect(screen.getByText(/loading spending/i)).toBeTruthy();
+    expect(screen.queryByTestId("cash-runway-card")).toBeNull();
+    expect(screen.queryByTestId("monthly-spending-card")).toBeNull();
   });
 
-  it("renders cash runway first and monthly spending below without duplicate requests", async () => {
+  it("renders cash runway first and monthly spending below without duplicate requests and requests 6 months", async () => {
     let runwayCalls = 0;
     let spendingCalls = 0;
+    let requestedSpendingLimit: number | null | undefined;
 
     vi.mocked(fetch).mockImplementation((_input, init) => {
       const body = init?.body
-        ? (JSON.parse(String(init.body)) as { query: string })
+        ? (JSON.parse(String(init.body)) as {
+            query: string;
+            variables?: { limit?: number | null };
+          })
         : null;
       const query = body?.query ?? "";
 
@@ -141,6 +161,7 @@ describe("SpendingPage", () => {
       }
       if (query.includes("monthlySpending")) {
         spendingCalls += 1;
+        requestedSpendingLimit = body?.variables?.limit;
         return gqlResponse({ monthlySpending: sampleMonthlySpending });
       }
 
@@ -162,6 +183,8 @@ describe("SpendingPage", () => {
     ).toBeTruthy();
     expect(runwayCalls).toBe(1);
     expect(spendingCalls).toBe(1);
+    expect(requestedSpendingLimit).toBe(MONTHLY_SPENDING_MAX_MONTHS);
+    expect(requestedSpendingLimit).toBe(6);
   });
 
   it("shows a brief empty state when no spending is stored yet", async () => {
@@ -216,6 +239,8 @@ describe("SpendingPage", () => {
 
     expect(await screen.findByTestId("spending-error-state")).toBeTruthy();
     expect(screen.getByText("Could not load spending")).toBeTruthy();
+    expect(screen.queryByTestId("cash-runway-card")).toBeNull();
+    expect(screen.queryByTestId("monthly-spending-card")).toBeNull();
 
     shouldFail = false;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -250,6 +275,7 @@ describe("SpendingPage", () => {
 
     const runwayError = await screen.findByTestId("cash-runway-error-state");
     const spendingCard = await screen.findByTestId("monthly-spending-card");
+    expect(screen.queryByTestId("cash-runway-card")).toBeNull();
     expect(runwayError.textContent).toContain("Could not load cash runway");
     expect(spendingCard.textContent).toContain("€1,450.00");
     expect(
@@ -293,6 +319,7 @@ describe("SpendingPage", () => {
     const spendingError = await screen.findByTestId(
       "monthly-spending-error-state",
     );
+    expect(screen.queryByTestId("monthly-spending-card")).toBeNull();
     expect(runwayCard.textContent).toContain("1 year 8 months");
     expect(spendingError.textContent).toContain(
       "Could not load monthly spending",
@@ -310,7 +337,7 @@ describe("SpendingPage", () => {
     expect(screen.getByTestId("cash-runway-card")).toBeTruthy();
   });
 
-  it("stays non-blank when one part resolves before the other finishes loading", async () => {
+  it("stays non-blank when monthly spending resolves before cash runway finishes loading", async () => {
     vi.mocked(fetch).mockImplementation((_input, init) => {
       const body = init?.body
         ? (JSON.parse(String(init.body)) as { query: string })
@@ -331,6 +358,35 @@ describe("SpendingPage", () => {
 
     expect(await screen.findByTestId("cash-runway-loading-state")).toBeTruthy();
     expect(screen.getByText(/loading cash runway/i)).toBeTruthy();
+    expect(screen.queryByTestId("cash-runway-card")).toBeNull();
+    expect(screen.queryByTestId("monthly-spending-card")).toBeNull();
+  });
+
+  it("stays non-blank when cash runway resolves before monthly spending finishes loading", async () => {
+    vi.mocked(fetch).mockImplementation((_input, init) => {
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as { query: string })
+        : null;
+      const query = body?.query ?? "";
+
+      if (query.includes("cashRunway")) {
+        return gqlResponse({ cashRunway: emptyRunway });
+      }
+      if (query.includes("monthlySpending")) {
+        return new Promise(() => {});
+      }
+
+      throw new Error(`Unhandled GQL query: ${query}`);
+    });
+
+    renderSpendingPage();
+
+    expect(
+      await screen.findByTestId("monthly-spending-loading-state"),
+    ).toBeTruthy();
+    expect(screen.getByText(/loading monthly spending/i)).toBeTruthy();
+    expect(screen.queryByTestId("cash-runway-card")).toBeNull();
+    expect(screen.queryByTestId("monthly-spending-card")).toBeNull();
   });
 
   it("shows cash runway explanation above monthly spending when only partial months exist", async () => {
@@ -420,7 +476,107 @@ describe("SpendingPage", () => {
     ).toContain("blur-sm");
   });
 
-  it("keeps showing both cards when a background refetch fails", async () => {
+  it("keeps showing cash runway when its background refetch fails after data is already shown", async () => {
+    let runwayShouldFail = false;
+
+    vi.mocked(fetch).mockImplementation((_input, init) => {
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as { query: string })
+        : null;
+      const query = body?.query ?? "";
+
+      if (query.includes("cashRunway")) {
+        if (runwayShouldFail) {
+          return Promise.reject(new Error("runway refetch failed"));
+        }
+        return gqlResponse({ cashRunway: sampleRunway });
+      }
+      if (query.includes("monthlySpending")) {
+        return gqlResponse({ monthlySpending: sampleMonthlySpending });
+      }
+
+      throw new Error(`Unhandled GQL query: ${query}`);
+    });
+
+    const { client } = renderSpendingPage();
+
+    expect(await screen.findByText("1 year 8 months")).toBeTruthy();
+    expect(await screen.findByTestId("monthly-spending-card")).toBeTruthy();
+
+    runwayShouldFail = true;
+    const runwayQuery = getActiveQuery(client, "CashRunway");
+    expect(runwayQuery).toBeDefined();
+    await expect(runwayQuery!.refetch()).rejects.toThrow(
+      "runway refetch failed",
+    );
+
+    await waitFor(() => {
+      const result = runwayQuery!.getCurrentResult();
+      expect(result.loading).toBe(false);
+      expect(result.networkStatus).toBe(NetworkStatus.error);
+      expect(result.error).toBeDefined();
+    });
+    await flushReactUpdates();
+
+    expect(screen.getByTestId("cash-runway-card")).toBeTruthy();
+    expect(screen.getByText("1 year 8 months")).toBeTruthy();
+    expect(screen.getByTestId("monthly-spending-card")).toBeTruthy();
+    expect(screen.queryByTestId("cash-runway-error-state")).toBeNull();
+    expect(screen.queryByTestId("spending-error-state")).toBeNull();
+  });
+
+  it("keeps showing monthly spending when its background refetch fails after data is already shown", async () => {
+    let spendingShouldFail = false;
+
+    vi.mocked(fetch).mockImplementation((_input, init) => {
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as { query: string })
+        : null;
+      const query = body?.query ?? "";
+
+      if (query.includes("cashRunway")) {
+        return gqlResponse({ cashRunway: sampleRunway });
+      }
+      if (query.includes("monthlySpending")) {
+        if (spendingShouldFail) {
+          return Promise.reject(new Error("spending refetch failed"));
+        }
+        return gqlResponse({ monthlySpending: sampleMonthlySpending });
+      }
+
+      throw new Error(`Unhandled GQL query: ${query}`);
+    });
+
+    const { client } = renderSpendingPage();
+
+    expect(await screen.findByTestId("cash-runway-card")).toBeTruthy();
+    expect(await screen.findByText("€1,450.00")).toBeTruthy();
+    expect(screen.getByText("€450.00")).toBeTruthy();
+
+    spendingShouldFail = true;
+    const spendingQuery = getActiveQuery(client, "MonthlySpending");
+    expect(spendingQuery).toBeDefined();
+    await expect(spendingQuery!.refetch()).rejects.toThrow(
+      "spending refetch failed",
+    );
+
+    await waitFor(() => {
+      const result = spendingQuery!.getCurrentResult();
+      expect(result.loading).toBe(false);
+      expect(result.networkStatus).toBe(NetworkStatus.error);
+      expect(result.error).toBeDefined();
+    });
+    await flushReactUpdates();
+
+    expect(screen.getByTestId("monthly-spending-card")).toBeTruthy();
+    expect(screen.getByText("€1,450.00")).toBeTruthy();
+    expect(screen.getByText("€450.00")).toBeTruthy();
+    expect(screen.getByTestId("cash-runway-card")).toBeTruthy();
+    expect(screen.queryByTestId("monthly-spending-error-state")).toBeNull();
+    expect(screen.queryByTestId("spending-error-state")).toBeNull();
+  });
+
+  it("keeps showing both cards when both background refetches fail", async () => {
     let shouldFail = false;
 
     vi.mocked(fetch).mockImplementation((_input, init) => {
@@ -449,18 +605,29 @@ describe("SpendingPage", () => {
     expect(await screen.findByTestId("monthly-spending-card")).toBeTruthy();
 
     shouldFail = true;
-    const queries = [...client.getObservableQueries("active")];
-    for (const q of queries) {
-      await expect(q.refetch()).rejects.toThrow("refetch failed");
-    }
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    const runwayQuery = getActiveQuery(client, "CashRunway");
+    const spendingQuery = getActiveQuery(client, "MonthlySpending");
+    expect(runwayQuery).toBeDefined();
+    expect(spendingQuery).toBeDefined();
+    await expect(runwayQuery!.refetch()).rejects.toThrow("refetch failed");
+    await expect(spendingQuery!.refetch()).rejects.toThrow("refetch failed");
 
     await waitFor(() => {
-      expect(screen.getByTestId("cash-runway-card")).toBeTruthy();
-      expect(screen.getByTestId("monthly-spending-card")).toBeTruthy();
+      for (const query of [runwayQuery!, spendingQuery!]) {
+        const result = query.getCurrentResult();
+        expect(result.loading).toBe(false);
+        expect(result.networkStatus).toBe(NetworkStatus.error);
+        expect(result.error).toBeDefined();
+      }
     });
+    await flushReactUpdates();
+
+    expect(screen.getByTestId("cash-runway-card")).toBeTruthy();
+    expect(screen.getByText("1 year 8 months")).toBeTruthy();
+    expect(screen.getByTestId("monthly-spending-card")).toBeTruthy();
+    expect(screen.getByText("€1,450.00")).toBeTruthy();
+    expect(screen.queryByTestId("cash-runway-error-state")).toBeNull();
+    expect(screen.queryByTestId("monthly-spending-error-state")).toBeNull();
     expect(screen.queryByTestId("spending-error-state")).toBeNull();
   });
 });
