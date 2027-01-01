@@ -8,12 +8,12 @@ use rmcp::{
 use sqlx::SqlitePool;
 
 use crate::{
-    PRODUCT_BASE_CURRENCY,
+    PRODUCT_BASE_CURRENCY, format_runway_duration,
     storage::{
-        AccountId, AssetId, StorageError, get_account, get_asset, get_portfolio_summary,
-        list_account_balances, list_account_positions, list_accounts, list_assets,
-        list_monthly_spending, list_portfolio_allocation, list_portfolio_snapshots,
-        list_transfers_by_account,
+        AccountId, AssetId, CashRunwayFigure, StorageError, get_account, get_asset,
+        get_cash_runway, get_portfolio_summary, list_account_balances, list_account_positions,
+        list_accounts, list_assets, list_monthly_spending, list_portfolio_allocation,
+        list_portfolio_snapshots, list_transfers_by_account,
     },
 };
 
@@ -84,6 +84,11 @@ impl PortfolioServer {
                 "portfolio_spending",
                 "Monthly spending totals by macro category",
             ),
+            (
+                "portfolio://cash-runway",
+                "portfolio_cash_runway",
+                "Cash runway based on recent monthly spending",
+            ),
         ] {
             resources.push(Annotated::new(
                 RawResource::new(uri, name)
@@ -116,6 +121,9 @@ impl PortfolioServer {
                 read_portfolio_allocation_resource(&self.pool).await?
             }
             ResourceRef::PortfolioSpending => read_portfolio_spending_resource(&self.pool).await?,
+            ResourceRef::PortfolioCashRunway => {
+                read_portfolio_cash_runway_resource(&self.pool).await?
+            }
         };
         Ok(ReadResourceResult::new(vec![
             ResourceContents::text(payload, uri.to_string()).with_mime_type(RESOURCE_MIME_TYPE),
@@ -158,6 +166,7 @@ pub(super) enum ResourceRef {
     PortfolioSnapshots,
     PortfolioAllocation,
     PortfolioSpending,
+    PortfolioCashRunway,
 }
 
 pub(super) fn parse_resource_uri(uri: &str) -> Option<ResourceRef> {
@@ -180,6 +189,7 @@ pub(super) fn parse_resource_uri(uri: &str) -> Option<ResourceRef> {
         "portfolio://snapshots" => Some(ResourceRef::PortfolioSnapshots),
         "portfolio://allocation" => Some(ResourceRef::PortfolioAllocation),
         "portfolio://spending" => Some(ResourceRef::PortfolioSpending),
+        "portfolio://cash-runway" => Some(ResourceRef::PortfolioCashRunway),
         _ => None,
     }
 }
@@ -413,6 +423,7 @@ async fn read_portfolio_spending_resource(pool: &SqlitePool) -> Result<String, M
                     serde_json::json!({
                         "category": c.category,
                         "amount": c.amount.to_string(),
+                        "is_exceptional": c.is_exceptional,
                     })
                 })
                 .collect();
@@ -428,6 +439,38 @@ async fn read_portfolio_spending_resource(pool: &SqlitePool) -> Result<String, M
         .collect();
     let payload = serde_json::json!({
         "months": items,
+    });
+    Ok(payload.to_string())
+}
+
+async fn read_portfolio_cash_runway_resource(pool: &SqlitePool) -> Result<String, McpError> {
+    let runway = get_cash_runway(pool, PRODUCT_BASE_CURRENCY)
+        .await
+        .map_err(storage_to_mcp)?;
+
+    let figure_json = |fig: &CashRunwayFigure| {
+        let cash = runway
+            .cash_amount
+            .expect("cash_amount must be present when figure is present");
+        serde_json::json!({
+            "average_monthly_spending": fig.average_monthly_spending.to_string(),
+            "runway_months": fig.runway_months,
+            "runway_years": fig.runway_years,
+            "runway_remaining_months": fig.runway_remaining_months,
+            "exact_months": fig.exact_months.to_string(),
+            "duration": format_runway_duration(fig, cash),
+        })
+    };
+
+    let months_used: Vec<&str> = runway.months_used.iter().map(|m| m.as_str()).collect();
+    let payload = serde_json::json!({
+        "status": runway.status.as_str(),
+        "display_currency": runway.display_currency.as_str(),
+        "cash_amount": runway.cash_amount.map(|c| c.to_string()),
+        "months_used": months_used,
+        "is_stale": runway.is_stale,
+        "all_spending": runway.all_spending.as_ref().map(figure_json),
+        "without_exceptional": runway.without_exceptional.as_ref().map(figure_json),
     });
     Ok(payload.to_string())
 }

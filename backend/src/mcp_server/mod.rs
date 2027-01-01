@@ -23,15 +23,16 @@ use sqlx::SqlitePool;
 
 use crate::{
     AccountId, AccountName, AccountType, Amount, AssetId, AssetName, AssetQuantity, AssetSymbol,
-    AssetTransactionType, AssetType, AssetUnitPrice, Currency, SpendingMonth, TradeDate,
-    fmt_amount, fmt_opt_amount,
+    AssetTransactionType, AssetType, AssetUnitPrice, CashRunwayStatus, Currency,
+    PRODUCT_BASE_CURRENCY, SpendingMonth, TradeDate, fmt_amount, fmt_opt_amount,
+    format_runway_duration,
     storage::{
         CreateAccountInput, CreateAssetInput, CreateAssetTransactionInput, CreateCashMovementInput,
         CreateTransferInput, MonthlySpendingCategoryInput, SetMonthlySpendingInput, StorageError,
         TransferId, create_account, create_asset, create_asset_transaction, create_cash_movement,
         create_transfer, delete_account, delete_asset, delete_asset_transaction, delete_transfer,
-        list_account_summaries, list_assets, list_monthly_spending, list_transactions,
-        set_monthly_spending, update_asset_transaction,
+        get_cash_runway, list_account_summaries, list_assets, list_monthly_spending,
+        list_transactions, set_monthly_spending, update_asset_transaction,
     },
 };
 
@@ -163,6 +164,10 @@ pub struct MonthlySpendingCategoryArg {
     pub category: String,
     /// Exact decimal amount string, e.g. "450.25" (negative allowed for net refunds).
     pub amount: String,
+    /// Optional flag marking this category as exceptional (e.g. taxes or travel).
+    /// Omit or set false for ordinary spending.
+    #[serde(default)]
+    pub is_exceptional: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -665,7 +670,7 @@ impl PortfolioServer {
     }
 
     #[tool(
-        description = "Set or replace the informational monthly spending totals by macro category for one month (YYYY-MM). Replaces the entire month atomically and never changes accounts, cash, transactions, or portfolio snapshots. Amounts must be exact decimal strings (negative allowed)."
+        description = "Set or replace the informational monthly spending totals by macro category for one month (YYYY-MM). Replaces the entire month atomically and never changes accounts, cash, transactions, or portfolio snapshots. Amounts must be exact decimal strings (negative allowed). Categories may optionally set is_exceptional=true (defaults to false/ordinary)."
     )]
     async fn set_monthly_spending(
         &self,
@@ -689,7 +694,7 @@ impl PortfolioServer {
             categories.push(MonthlySpendingCategoryInput {
                 category: item.category,
                 amount,
-                is_exceptional: false,
+                is_exceptional: item.is_exceptional.unwrap_or(false),
             });
         }
 
@@ -754,8 +759,13 @@ impl PortfolioServer {
                         month.currency.as_str(),
                     ));
                     for item in &month.categories {
+                        let tag = if item.is_exceptional {
+                            " [exceptional]"
+                        } else {
+                            ""
+                        };
                         lines.push(format!(
-                            "    - {}: {} {}",
+                            "    - {}: {} {}{tag}",
                             item.category,
                             fmt_amount(&item.amount),
                             month.currency.as_str(),
@@ -764,6 +774,93 @@ impl PortfolioServer {
                 }
 
                 CallToolResult::success(vec![Content::text(lines.join("\n"))])
+            }
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
+        description = "Calculate how long total cash across all accounts lasts based on the average of the last 3 complete past months of spending (excluding investments, income, and future taxes), both including all spending and excluding categories marked as exceptional."
+    )]
+    async fn get_cash_runway(&self) -> CallToolResult {
+        match get_cash_runway(&self.pool, PRODUCT_BASE_CURRENCY).await {
+            Ok(runway) => {
+                let ccy = runway.display_currency.as_str();
+                match runway.status {
+                    CashRunwayStatus::NoSpendingData => {
+                        CallToolResult::success(vec![Content::text(
+                            "Cash runway unavailable: no monthly spending recorded.",
+                        )])
+                    }
+                    CashRunwayStatus::NoUsableMonths => {
+                        CallToolResult::success(vec![Content::text(
+                            "Cash runway unavailable: no complete past months of spending available.",
+                        )])
+                    }
+                    CashRunwayStatus::NonPositiveSpending => {
+                        CallToolResult::success(vec![Content::text(
+                            "Cash runway unavailable: average monthly spending is zero or negative.",
+                        )])
+                    }
+                    CashRunwayStatus::CashConversionUnavailable => {
+                        CallToolResult::success(vec![Content::text(format!(
+                            "Cash runway unavailable: cash balances could not be fully converted to {ccy}."
+                        ))])
+                    }
+                    CashRunwayStatus::SpendingConversionUnavailable => {
+                        CallToolResult::success(vec![Content::text(format!(
+                            "Cash runway unavailable: monthly spending could not be fully converted to {ccy}."
+                        ))])
+                    }
+                    CashRunwayStatus::Ok => {
+                        let cash = runway
+                            .cash_amount
+                            .expect("cash_amount must be present when runway status is Ok");
+                        let all = runway
+                            .all_spending
+                            .as_ref()
+                            .expect("all_spending must be present when runway status is Ok");
+                        let months_list = runway
+                            .months_used
+                            .iter()
+                            .map(SpendingMonth::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let stale_note = if runway.is_stale { " (stale)" } else { "" };
+
+                        let mut lines = vec![
+                            format!("Cash: {} {ccy}", fmt_amount(&cash)),
+                            format!(
+                                "Months used ({}): {months_list}{stale_note}",
+                                runway.months_used.len()
+                            ),
+                            format!(
+                                "All spending: {} ({} months; exact {} months; average {} {ccy}/month)",
+                                format_runway_duration(all, cash),
+                                all.runway_months,
+                                all.exact_months,
+                                fmt_amount(&all.average_monthly_spending),
+                            ),
+                        ];
+
+                        if let Some(without) = runway.without_exceptional.as_ref() {
+                            lines.push(format!(
+                                "Without exceptional: {} ({} months; exact {} months; average {} {ccy}/month)",
+                                format_runway_duration(without, cash),
+                                without.runway_months,
+                                without.exact_months,
+                                fmt_amount(&without.average_monthly_spending),
+                            ));
+                        }
+
+                        lines.push(
+                            "Note: income, investments and future taxes are not counted."
+                                .to_string(),
+                        );
+
+                        CallToolResult::success(vec![Content::text(lines.join("\n"))])
+                    }
+                }
             }
             Err(e) => tool_error(e),
         }
