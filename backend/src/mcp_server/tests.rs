@@ -119,8 +119,10 @@ async fn list_tools_returns_remaining_tool_set() {
             "get_cash_runway",
             "list_accounts",
             "list_assets",
+            "list_monthly_income",
             "list_monthly_spending",
             "list_transactions",
+            "set_monthly_income",
             "set_monthly_spending",
             "update_transaction",
         ]
@@ -196,6 +198,10 @@ fn parse_resource_uri_recognises_supported_schemes() {
         Some(ResourceRef::PortfolioSpending)
     );
     assert_eq!(
+        parse_resource_uri("portfolio://income"),
+        Some(ResourceRef::PortfolioIncome)
+    );
+    assert_eq!(
         parse_resource_uri("portfolio://cash-runway"),
         Some(ResourceRef::PortfolioCashRunway)
     );
@@ -246,6 +252,7 @@ async fn list_resources_includes_accounts_assets_and_portfolio_singletons() {
     assert!(uris.contains(&"portfolio://snapshots"), "{uris:?}");
     assert!(uris.contains(&"portfolio://allocation"), "{uris:?}");
     assert!(uris.contains(&"portfolio://spending"), "{uris:?}");
+    assert!(uris.contains(&"portfolio://income"), "{uris:?}");
     assert!(uris.contains(&"portfolio://cash-runway"), "{uris:?}");
 }
 
@@ -1459,4 +1466,387 @@ async fn cash_runway_tool_and_resource_return_exact_decimal_results() {
     assert!(tool_text.contains("3000.000000 EUR"), "{tool_text}");
     assert!(tool_text.contains("2 years"), "{tool_text}");
     assert!(tool_text.contains("2500.000000 EUR"), "{tool_text}");
+}
+
+// ── Monthly income tests ──────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn set_and_read_back_monthly_income_via_tool_and_resource() {
+    let pool = test_pool().await;
+    let server = PortfolioServer::new(pool);
+
+    let empty = server
+        .list_monthly_income(Parameters(ListMonthlyIncomeArgs { limit: None }))
+        .await;
+    assert!(!empty.is_error.unwrap_or(false));
+    assert_eq!(text_of(&empty), "No monthly income recorded.");
+
+    let jan_res = server
+        .set_monthly_income(Parameters(SetMonthlyIncomeArgs {
+            month: "2026-01".to_string(),
+            currency: "EUR".to_string(),
+            is_complete: true,
+            sources: vec![
+                MonthlyIncomeSourceArg {
+                    source: "Dividends".to_string(),
+                    amount: "220.45".to_string(),
+                    is_occasional: Some(false),
+                },
+                MonthlyIncomeSourceArg {
+                    source: "Unemployment benefit".to_string(),
+                    amount: "1150.00".to_string(),
+                    is_occasional: None,
+                },
+                MonthlyIncomeSourceArg {
+                    source: "Family".to_string(),
+                    amount: "300.00".to_string(),
+                    is_occasional: Some(true),
+                },
+            ],
+        }))
+        .await;
+    assert!(!jan_res.is_error.unwrap_or(false), "{}", text_of(&jan_res));
+    assert!(
+        text_of(&jan_res).contains("2026-01") && text_of(&jan_res).contains("1670.450000 EUR"),
+        "{}",
+        text_of(&jan_res)
+    );
+
+    let feb_res = server
+        .set_monthly_income(Parameters(SetMonthlyIncomeArgs {
+            month: "2026-02".to_string(),
+            currency: "CHF".to_string(),
+            is_complete: false,
+            sources: vec![MonthlyIncomeSourceArg {
+                source: "Consulting".to_string(),
+                amount: "850.123456".to_string(),
+                is_occasional: Some(true),
+            }],
+        }))
+        .await;
+    assert!(!feb_res.is_error.unwrap_or(false), "{}", text_of(&feb_res));
+
+    let listed = server
+        .list_monthly_income(Parameters(ListMonthlyIncomeArgs { limit: None }))
+        .await;
+    assert!(!listed.is_error.unwrap_or(false));
+    let listed_text = text_of(&listed);
+    assert!(
+        listed_text.contains("Monthly income (2 months):"),
+        "{listed_text}"
+    );
+    assert!(
+        listed_text.contains("2026-02 (CHF, partial) total=850.123456 CHF"),
+        "{listed_text}"
+    );
+    assert!(
+        listed_text.contains("- Consulting: 850.123456 CHF [occasional]"),
+        "{listed_text}"
+    );
+    assert!(
+        listed_text.contains("2026-01 (EUR, complete) total=1670.450000 EUR"),
+        "{listed_text}"
+    );
+    assert!(
+        listed_text.contains("- Unemployment benefit: 1150.000000 EUR"),
+        "{listed_text}"
+    );
+    assert!(!listed_text.contains("Unemployment benefit: 1150.000000 EUR [occasional]"));
+    assert!(
+        listed_text.contains("- Family: 300.000000 EUR [occasional]"),
+        "{listed_text}"
+    );
+    assert!(
+        listed_text.contains("- Dividends: 220.450000 EUR"),
+        "{listed_text}"
+    );
+
+    let limited = server
+        .list_monthly_income(Parameters(ListMonthlyIncomeArgs { limit: Some(1) }))
+        .await;
+    let limited_text = text_of(&limited);
+    assert!(limited_text.contains("2026-02"), "{limited_text}");
+    assert!(!limited_text.contains("2026-01"), "{limited_text}");
+
+    let resource = server
+        .read_resource_by_uri("portfolio://income")
+        .await
+        .unwrap();
+    let ResourceContents::TextResourceContents {
+        text, mime_type, ..
+    } = &resource.contents[0]
+    else {
+        panic!("expected text contents");
+    };
+    assert_eq!(mime_type.as_deref(), Some(RESOURCE_MIME_TYPE));
+    let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
+    let months = parsed["months"].as_array().unwrap();
+    assert_eq!(months.len(), 2);
+    assert_eq!(months[0]["month"], "2026-02");
+    assert_eq!(months[0]["currency"], "CHF");
+    assert_eq!(months[0]["is_complete"], false);
+    assert_eq!(months[0]["total"], "850.123456");
+    assert_eq!(months[0]["sources"][0]["source"], "Consulting");
+    assert_eq!(months[0]["sources"][0]["is_occasional"], true);
+
+    assert_eq!(months[1]["month"], "2026-01");
+    assert_eq!(months[1]["total"], "1670.45");
+    assert_eq!(months[1]["sources"][0]["source"], "Unemployment benefit");
+    assert_eq!(months[1]["sources"][0]["is_occasional"], false);
+    assert_eq!(months[1]["sources"][1]["source"], "Family");
+    assert_eq!(months[1]["sources"][1]["is_occasional"], true);
+    assert_eq!(months[1]["sources"][2]["source"], "Dividends");
+    assert_eq!(months[1]["sources"][2]["is_occasional"], false);
+}
+
+#[tokio::test]
+async fn set_monthly_income_supports_complete_zero_income_month_and_replaces_atomically() {
+    let pool = test_pool().await;
+    let server = PortfolioServer::new(pool);
+
+    let zero_res = server
+        .set_monthly_income(Parameters(SetMonthlyIncomeArgs {
+            month: "2026-02".to_string(),
+            currency: "EUR".to_string(),
+            is_complete: true,
+            sources: vec![],
+        }))
+        .await;
+    assert!(
+        !zero_res.is_error.unwrap_or(false),
+        "{}",
+        text_of(&zero_res)
+    );
+    assert!(
+        text_of(&zero_res).contains("0.000000 EUR"),
+        "{}",
+        text_of(&zero_res)
+    );
+
+    let resource = server
+        .read_resource_by_uri("portfolio://income")
+        .await
+        .unwrap();
+    let ResourceContents::TextResourceContents { text, .. } = &resource.contents[0] else {
+        panic!("expected text contents");
+    };
+    let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(parsed["months"].as_array().unwrap().len(), 1);
+    assert_eq!(parsed["months"][0]["month"], "2026-02");
+    assert_eq!(parsed["months"][0]["is_complete"], true);
+    assert_eq!(parsed["months"][0]["total"], "0");
+    assert_eq!(parsed["months"][0]["sources"], serde_json::json!([]));
+
+    // Replacing 2026-02 with sources works, and an invalid update leaves it intact
+    let ok_replace = server
+        .set_monthly_income(Parameters(SetMonthlyIncomeArgs {
+            month: "2026-02".to_string(),
+            currency: "EUR".to_string(),
+            is_complete: true,
+            sources: vec![MonthlyIncomeSourceArg {
+                source: "Dividends".to_string(),
+                amount: "150".to_string(),
+                is_occasional: Some(false),
+            }],
+        }))
+        .await;
+    assert!(!ok_replace.is_error.unwrap_or(false));
+
+    let bad_replace = server
+        .set_monthly_income(Parameters(SetMonthlyIncomeArgs {
+            month: "2026-02".to_string(),
+            currency: "EUR".to_string(),
+            is_complete: false,
+            sources: vec![
+                MonthlyIncomeSourceArg {
+                    source: "Dividends".to_string(),
+                    amount: "100".to_string(),
+                    is_occasional: Some(false),
+                },
+                MonthlyIncomeSourceArg {
+                    source: "dividends".to_string(),
+                    amount: "200".to_string(),
+                    is_occasional: Some(true),
+                },
+            ],
+        }))
+        .await;
+    assert!(bad_replace.is_error.unwrap_or(false));
+
+    let listed = server
+        .list_monthly_income(Parameters(ListMonthlyIncomeArgs { limit: None }))
+        .await;
+    assert!(text_of(&listed).contains("total=150.000000 EUR"));
+}
+
+#[tokio::test]
+async fn set_monthly_income_rejects_all_invalid_inputs_with_clear_messages() {
+    let pool = test_pool().await;
+    let server = PortfolioServer::new(pool);
+
+    let cases: Vec<(SetMonthlyIncomeArgs, &str)> = vec![
+        (
+            SetMonthlyIncomeArgs {
+                month: "2026-13".to_string(),
+                currency: "EUR".to_string(),
+                is_complete: true,
+                sources: vec![MonthlyIncomeSourceArg {
+                    source: "Dividends".to_string(),
+                    amount: "100".to_string(),
+                    is_occasional: None,
+                }],
+            },
+            "month must use YYYY-MM",
+        ),
+        (
+            SetMonthlyIncomeArgs {
+                month: "2026-03".to_string(),
+                currency: "JPY".to_string(),
+                is_complete: true,
+                sources: vec![MonthlyIncomeSourceArg {
+                    source: "Dividends".to_string(),
+                    amount: "100".to_string(),
+                    is_occasional: None,
+                }],
+            },
+            "currency must be one of: EUR, USD, GBP, CHF",
+        ),
+        (
+            SetMonthlyIncomeArgs {
+                month: "2026-03".to_string(),
+                currency: "EUR".to_string(),
+                is_complete: true,
+                sources: vec![MonthlyIncomeSourceArg {
+                    source: "   ".to_string(),
+                    amount: "100".to_string(),
+                    is_occasional: None,
+                }],
+            },
+            "source must not be empty",
+        ),
+        (
+            SetMonthlyIncomeArgs {
+                month: "2026-03".to_string(),
+                currency: "EUR".to_string(),
+                is_complete: true,
+                sources: vec![
+                    MonthlyIncomeSourceArg {
+                        source: "Family".to_string(),
+                        amount: "100".to_string(),
+                        is_occasional: Some(true),
+                    },
+                    MonthlyIncomeSourceArg {
+                        source: " family ".to_string(),
+                        amount: "50".to_string(),
+                        is_occasional: Some(false),
+                    },
+                ],
+            },
+            "sources must not contain duplicates",
+        ),
+        (
+            SetMonthlyIncomeArgs {
+                month: "2026-03".to_string(),
+                currency: "EUR".to_string(),
+                is_complete: true,
+                sources: vec![MonthlyIncomeSourceArg {
+                    source: "Dividends".to_string(),
+                    amount: "12.1234567".to_string(),
+                    is_occasional: None,
+                }],
+            },
+            "amount must match a signed 6-decimal value",
+        ),
+    ];
+
+    for (args, expected) in cases {
+        let result = server.set_monthly_income(Parameters(args)).await;
+        assert!(
+            result.is_error.unwrap_or(false),
+            "expected error for {expected}"
+        );
+        assert!(
+            text_of(&result).contains(expected),
+            "expected {expected:?} in {:?}",
+            text_of(&result)
+        );
+    }
+
+    // Float JSON numbers must be rejected (amounts must be exact decimal strings)
+    let float_json = r#"{
+        "month": "2026-03",
+        "currency": "EUR",
+        "is_complete": true,
+        "sources": [{"source": "Dividends", "amount": 123.45}]
+    }"#;
+    assert!(serde_json::from_str::<SetMonthlyIncomeArgs>(float_json).is_err());
+}
+
+#[tokio::test]
+async fn set_monthly_income_supports_optional_occasional_flag_and_leaves_spending_and_runway_unchanged()
+ {
+    let pool = test_pool().await;
+    let server = PortfolioServer::new(pool.clone());
+
+    let account_id = seed_account(&pool, "Cash Bank").await;
+    server
+        .create_cash_movement(Parameters(CreateCashMovementArgs {
+            account_id,
+            currency: "EUR".to_string(),
+            amount: "24000".to_string(),
+            date: "2025-01-01".to_string(),
+            notes: None,
+        }))
+        .await;
+
+    let m1 = crate::SpendingMonth::current_utc().previous().unwrap();
+    let spend_res = server
+        .set_monthly_spending(Parameters(SetMonthlySpendingArgs {
+            month: m1.as_str().to_string(),
+            currency: "EUR".to_string(),
+            is_complete: true,
+            categories: vec![MonthlySpendingCategoryArg {
+                category: "Housing".to_string(),
+                amount: "2000".to_string(),
+                is_exceptional: Some(false),
+            }],
+        }))
+        .await;
+    assert!(!spend_res.is_error.unwrap_or(false));
+
+    let spending_before = server
+        .read_resource_by_uri("portfolio://spending")
+        .await
+        .unwrap();
+    let runway_before = server
+        .read_resource_by_uri("portfolio://cash-runway")
+        .await
+        .unwrap();
+
+    let json_payload = format!(
+        r#"{{
+            "month": "{}",
+            "currency": "EUR",
+            "is_complete": true,
+            "sources": [
+                {{"source": "Unemployment benefit", "amount": "1200"}},
+                {{"source": "Family", "amount": "600", "is_occasional": true}}
+            ]
+        }}"#,
+        m1.as_str()
+    );
+    let args: SetMonthlyIncomeArgs = serde_json::from_str(&json_payload).unwrap();
+    let inc_res = server.set_monthly_income(Parameters(args)).await;
+    assert!(!inc_res.is_error.unwrap_or(false), "{}", text_of(&inc_res));
+
+    let spending_after = server
+        .read_resource_by_uri("portfolio://spending")
+        .await
+        .unwrap();
+    let runway_after = server
+        .read_resource_by_uri("portfolio://cash-runway")
+        .await
+        .unwrap();
+    assert_eq!(spending_after, spending_before);
+    assert_eq!(runway_after, runway_before);
 }
