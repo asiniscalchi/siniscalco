@@ -504,6 +504,52 @@ describe("SpendingTrendCard", () => {
     expect(Number(wideTotal.getAttribute("font-size"))).toBe(10);
   });
 
+  it("paints column totals above the average line and grid lines with a theme-aware background halo", () => {
+    const months = [
+      makeMonth("2026-03", [makeCategory("Housing", "1450.000000")]),
+      makeMonth("2026-02", [makeCategory("Housing", "1550.000000")]),
+      makeMonth("2026-01", [makeCategory("Housing", "1500.000000")]),
+    ];
+
+    renderTrendCard(months, {
+      runway: makeRunway(),
+      selectedPeriod: "2026-03",
+    });
+
+    const chartBars = screen.getByTestId("spending-trend-chart-bars");
+    const grid = chartBars.querySelector("g.recharts-cartesian-grid");
+    const avgLine = chartBars.querySelector("line.recharts-reference-line-line");
+    const totalEl = within(chartBars).getByTestId("spending-trend-total-2026-03");
+    const columnSlot = within(chartBars).getByTestId(
+      "spending-trend-column-2026-03",
+    );
+
+    expect(grid).toBeTruthy();
+    expect(avgLine).toBeTruthy();
+
+    // Column totals must be painted after both the grid lines and the average reference line
+    expect(
+      grid!.compareDocumentPosition(totalEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      avgLine!.compareDocumentPosition(totalEl) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // Interactive column slot stays behind the bars and average line
+    expect(
+      columnSlot.compareDocumentPosition(avgLine!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Theme-aware background knock-out halo keeps digits readable over crossed lines in light and dark themes
+    expect(totalEl.getAttribute("paint-order")).toBe("stroke fill");
+    expect(totalEl.getAttribute("stroke")).toBe("var(--background)");
+    expect(totalEl.getAttribute("stroke-linejoin")).toBe("round");
+    expect(Number(totalEl.getAttribute("stroke-width"))).toBeGreaterThanOrEqual(
+      3,
+    );
+  });
+
   it("scales mixed currencies per currency, omits the average line, and renders non-EUR currency codes visibly", () => {
     const months = [
       makeMonth(
