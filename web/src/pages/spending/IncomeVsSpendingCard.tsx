@@ -231,6 +231,84 @@ function formatDifferencePhrase(
   return `${differenceLabel(diff)} ${amount}${perMonth ? "/mo" : ""}`;
 }
 
+function formatNetSummary(
+  netRegularOnly: CashFlowDifference,
+  netAll: CashFlowDifference,
+  hideValues: boolean,
+  perMonth = false,
+): string {
+  const regularPhrase = formatDifferencePhrase(
+    netRegularOnly,
+    hideValues,
+    perMonth,
+  );
+  if (netRegularOnly.signedMicros === netAll.signedMicros) {
+    return regularPhrase;
+  }
+  return `regular income only ${regularPhrase}, all income ${formatDifferencePhrase(netAll, hideValues, perMonth)}`;
+}
+
+function DifferenceSummaryRows({
+  netRegularOnly,
+  netAll,
+  hideValues,
+  perMonth = false,
+}: {
+  netRegularOnly: CashFlowDifference;
+  netAll: CashFlowDifference;
+  hideValues: boolean;
+  perMonth?: boolean;
+}) {
+  const hasSeparateAllIncome =
+    netRegularOnly.signedMicros !== netAll.signedMicros;
+  const suffix = perMonth ? (
+    <span className="text-xs font-normal text-muted-foreground">/mo</span>
+  ) : null;
+
+  return (
+    <>
+      <div
+        className="flex flex-wrap items-baseline justify-between gap-2"
+        data-testid="cash-flow-difference-primary"
+      >
+        <span className="text-xs font-medium text-foreground">
+          {hasSeparateAllIncome ? "Regular income only" : "Difference"}
+        </span>
+        <span
+          className={`text-base font-semibold ${differenceToneClass(netRegularOnly, hideValues)}`}
+        >
+          {differenceLabel(netRegularOnly)}{" "}
+          <MoneyText
+            currency={netRegularOnly.currency}
+            hidden={hideValues}
+            value={netRegularOnly.magnitude}
+          />
+          {suffix}
+        </span>
+      </div>
+      {hasSeparateAllIncome ? (
+        <div
+          className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border/50 pt-2 text-xs"
+          data-testid="cash-flow-difference-secondary"
+        >
+          <span className="text-muted-foreground">All income</span>
+          <span
+            className={`font-medium ${differenceToneClass(netAll, hideValues)}`}
+          >
+            {differenceLabel(netAll)}{" "}
+            <MoneyText
+              currency={netAll.currency}
+              hidden={hideValues}
+              value={netAll.magnitude}
+            />
+            {suffix}
+          </span>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 function CashFlowPartialLegendSwatch() {
   const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const idPrefix = `cash-flow-legend-partial-${rawId}`;
@@ -500,8 +578,8 @@ export function IncomeVsSpendingCard({
           : "spending not loaded",
       );
     }
-    if (item.netAll) {
-      parts.push(formatDifferencePhrase(item.netAll, hideValues));
+    if (item.netRegularOnly && item.netAll) {
+      parts.push(formatNetSummary(item.netRegularOnly, item.netAll, hideValues));
     }
     return parts.join(", ");
   }
@@ -1002,40 +1080,12 @@ export function IncomeVsSpendingCard({
                 className="min-w-0 space-y-2 rounded-lg border border-border/60 p-3"
                 data-testid="cash-flow-difference"
               >
-                <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-                  <span className="text-muted-foreground">All income</span>
-                  <span
-                    className={`font-semibold ${differenceToneClass(model.average.netAll, hideValues)}`}
-                  >
-                    {differenceLabel(model.average.netAll)}{" "}
-                    <MoneyText
-                      currency={model.average.netAll.currency}
-                      hidden={hideValues}
-                      value={model.average.netAll.magnitude}
-                    />
-                    <span className="text-xs font-normal text-muted-foreground">
-                      /mo
-                    </span>
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border/50 pt-2 text-xs">
-                  <span className="text-muted-foreground">
-                    Regular income only
-                  </span>
-                  <span
-                    className={`font-semibold ${differenceToneClass(model.average.netRegularOnly, hideValues)}`}
-                  >
-                    {differenceLabel(model.average.netRegularOnly)}{" "}
-                    <MoneyText
-                      currency={model.average.netRegularOnly.currency}
-                      hidden={hideValues}
-                      value={model.average.netRegularOnly.magnitude}
-                    />
-                    <span className="text-xs font-normal text-muted-foreground">
-                      /mo
-                    </span>
-                  </span>
-                </div>
+                <DifferenceSummaryRows
+                  hideValues={hideValues}
+                  netAll={model.average.netAll}
+                  netRegularOnly={model.average.netRegularOnly}
+                  perMonth
+                />
               </div>
             </div>
 
@@ -1184,41 +1234,12 @@ export function IncomeVsSpendingCard({
                 className="min-w-0 space-y-2 rounded-lg border border-border/60 p-3"
                 data-testid="cash-flow-difference"
               >
-                {selectedMonth.netAll ? (
-                  <>
-                    <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-                      <span className="text-muted-foreground">Difference</span>
-                      <span
-                        className={`text-sm font-semibold ${differenceToneClass(selectedMonth.netAll, hideValues)}`}
-                      >
-                        {differenceLabel(selectedMonth.netAll)}{" "}
-                        <MoneyText
-                          currency={selectedMonth.netAll.currency}
-                          hidden={hideValues}
-                          value={selectedMonth.netAll.magnitude}
-                        />
-                      </span>
-                    </div>
-                    {selectedMonth.occasionalIncomeMicros !== null &&
-                    selectedMonth.occasionalIncomeMicros !== 0n &&
-                    selectedMonth.netRegularOnly ? (
-                      <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border/50 pt-2 text-xs">
-                        <span className="text-muted-foreground">
-                          Regular income only
-                        </span>
-                        <span
-                          className={`font-semibold ${differenceToneClass(selectedMonth.netRegularOnly, hideValues)}`}
-                        >
-                          {differenceLabel(selectedMonth.netRegularOnly)}{" "}
-                          <MoneyText
-                            currency={selectedMonth.netRegularOnly.currency}
-                            hidden={hideValues}
-                            value={selectedMonth.netRegularOnly.magnitude}
-                          />
-                        </span>
-                      </div>
-                    ) : null}
-                  </>
+                {selectedMonth.netRegularOnly && selectedMonth.netAll ? (
+                  <DifferenceSummaryRows
+                    hideValues={hideValues}
+                    netAll={selectedMonth.netAll}
+                    netRegularOnly={selectedMonth.netRegularOnly}
+                  />
                 ) : selectedMonth.hasCurrencyMismatch ? (
                   <p className="text-xs text-muted-foreground">
                     Income and spending are in different currencies, so no
@@ -1265,7 +1286,7 @@ export function IncomeVsSpendingCard({
             <caption>
               Monthly income and spending
               {model.average
-                ? ` (average of ${model.average.monthsUsed.map(formatSpendingMonth).join(", ")}: all income ${formatDifferencePhrase(model.average.netAll, hideValues, true)}, regular income only ${formatDifferencePhrase(model.average.netRegularOnly, hideValues, true)})`
+                ? ` (average of ${model.average.monthsUsed.map(formatSpendingMonth).join(", ")}: ${formatNetSummary(model.average.netRegularOnly, model.average.netAll, hideValues, true)})`
                 : ""}
             </caption>
             <thead>
@@ -1331,8 +1352,12 @@ export function IncomeVsSpendingCard({
                         : "Not loaded"}
                   </td>
                   <td>
-                    {item.netAll
-                      ? formatDifferencePhrase(item.netAll, hideValues)
+                    {item.netRegularOnly && item.netAll
+                      ? formatNetSummary(
+                          item.netRegularOnly,
+                          item.netAll,
+                          hideValues,
+                        )
                       : "—"}
                   </td>
                 </tr>
