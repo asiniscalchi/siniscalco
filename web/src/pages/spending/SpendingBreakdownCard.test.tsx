@@ -112,10 +112,22 @@ describe("SpendingBreakdownCard", () => {
 
     expect(screen.getByTestId("spending-breakdown-card")).toBeTruthy();
 
-    // Average period is selected by default
+    // Average period is selected by default with formatted month labels (never YYYY-MM)
     const avgButton = screen.getByTestId("spending-period-option-average");
     expect(avgButton.getAttribute("aria-pressed")).toBe("true");
     expect(avgButton.className).toContain("min-h-11");
+    expect(screen.getByTestId("spending-period-option-2026-03").textContent).toBe(
+      "Mar 2026",
+    );
+    expect(
+      screen.getByTestId("spending-breakdown-period-title").textContent,
+    ).toBe("Average (3 complete months)");
+    expect(screen.getByTestId("spending-breakdown-card").textContent).toContain(
+      "Jan 2026, Feb 2026, Mar 2026",
+    );
+    expect(
+      screen.getByTestId("spending-breakdown-card").textContent,
+    ).not.toContain("2026-03");
 
     // Center total shows exact average €3,000.00
     const center = screen.getByTestId("spending-donut-center");
@@ -169,6 +181,125 @@ describe("SpendingBreakdownCard", () => {
     expect(within(nested).getByText("€100.00")).toBeTruthy();
     expect(within(nested).getByText("Subscriptions")).toBeTruthy();
     expect(within(nested).getByText("€50.00")).toBeTruthy();
+
+    // Every rendered donut slice fill color matches its corresponding list dot color
+    const donutFigure = screen.getByTestId("spending-donut-figure");
+    const sectorFills = Array.from(
+      donutFigure.querySelectorAll("path.recharts-sector"),
+    ).map((path) => path.getAttribute("fill"));
+    const expectedDotColors = [
+      "Housing",
+      "Groceries",
+      "Dining",
+      "Transport",
+      "Utilities",
+      "Health",
+    ].map((name) =>
+      screen
+        .getByTestId(`spending-category-dot-${name}`)
+        .getAttribute("data-color"),
+    );
+    expectedDotColors.push(
+      screen
+        .getByTestId("spending-smaller-group-dot")
+        .getAttribute("data-color"),
+    );
+    expect(sectorFills).toEqual(expectedDotColors);
+  });
+
+  it("has no keyboard tab stops inside the donut image", () => {
+    renderBreakdown([
+      makeMonth("2026-03", [
+        makeCategory("Housing", "1000.000000"),
+        makeCategory("Groceries", "400.000000"),
+      ]),
+    ]);
+
+    const donutFigure = screen.getByTestId("spending-donut-figure");
+    const focusable = Array.from(
+      donutFigure.querySelectorAll("[tabindex], a, button, input, select, textarea"),
+    ).filter((el) => {
+      const tabIndex = el.getAttribute("tabindex");
+      return tabIndex === null || Number(tabIndex) >= 0;
+    });
+    expect(focusable).toEqual([]);
+  });
+
+  it("renders a non-EUR month with its own currency in the center, rows, deltas, and hidden mask", () => {
+    const months = [
+      makeMonth(
+        "2026-03",
+        [
+          makeCategory("Housing", "600.000000"),
+          makeCategory("Groceries", "200.000000"),
+        ],
+        { currency: "CHF" },
+      ),
+      makeMonth(
+        "2026-02",
+        [
+          makeCategory("Housing", "600.000000"),
+          makeCategory("Groceries", "150.000000"),
+        ],
+        { currency: "CHF" },
+      ),
+    ];
+
+    const visible = renderBreakdown(months, { selectedPeriod: "2026-03" });
+    expect(
+      screen.getByTestId("spending-breakdown-period-title").textContent,
+    ).toBe("Mar 2026");
+    expect(screen.getByTestId("spending-donut-center").textContent).toContain(
+      "800.00 CHF",
+    );
+    expect(
+      screen.getByTestId("spending-category-row-Housing").textContent,
+    ).toContain("600.00 CHF");
+    expect(screen.getByTestId("spending-delta-Groceries").textContent).toContain(
+      "+50.00 CHF vs avg",
+    );
+    expect(
+      screen.getByTestId("spending-breakdown-card").textContent,
+    ).not.toContain("€");
+    visible.unmount();
+
+    window.localStorage.setItem("ui.hide_values", "true");
+    renderBreakdown(months, { selectedPeriod: "2026-03" });
+    expect(screen.getByTestId("spending-donut-center").textContent).toContain(
+      "•••• CHF",
+    );
+    expect(
+      screen.getByTestId("spending-breakdown-card").textContent,
+    ).not.toContain("€");
+  });
+
+  it("lists absent zero-spend categories with a relevant average after the others", () => {
+    const months = [
+      makeMonth("2026-03", [makeCategory("Housing", "1000.000000")]),
+      makeMonth("2026-02", [
+        makeCategory("Housing", "1000.000000"),
+        makeCategory("Travel", "500.000000", true),
+      ]),
+    ];
+
+    renderBreakdown(months, { selectedPeriod: "2026-03" });
+
+    const housingRow = screen.getByTestId("spending-category-row-Housing");
+    const travelRow = screen.getByTestId("spending-category-row-Travel");
+    expect(
+      housingRow.compareDocumentPosition(travelRow) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(travelRow.textContent).toContain("€0.00");
+    expect(screen.getByTestId("spending-delta-Travel").textContent).toContain(
+      "-€500.00 vs avg",
+    );
+
+    // Zero-spend category gets no donut slice (only Housing is sliced)
+    const sectors = screen
+      .getByTestId("spending-donut-figure")
+      .querySelectorAll("path.recharts-sector");
+    expect(sectors).toHaveLength(1);
   });
 
   it("shows signed comparison deltas vs other complete months (>= 10 only) and omits them on partial months", () => {
@@ -312,13 +443,13 @@ describe("SpendingBreakdownCard", () => {
 
     const months = [
       makeMonth("2026-03", [
-        makeCategory("Housing", "1000.000000"),
-        makeCategory("Groceries", "450.000000"),
-        makeCategory("Refunds", "-50.000000"),
+        makeCategory("Housing", "1234.560000"),
+        makeCategory("Groceries", "478.900000"),
+        makeCategory("Refunds", "-56.780000"),
       ]),
       makeMonth("2026-02", [
-        makeCategory("Housing", "1000.000000"),
-        makeCategory("Groceries", "300.000000"),
+        makeCategory("Housing", "1234.560000"),
+        makeCategory("Groceries", "312.340000"),
       ]),
     ];
 
@@ -326,13 +457,22 @@ describe("SpendingBreakdownCard", () => {
       selectedPeriod: "2026-03",
     });
 
+    const html = container.innerHTML;
+    for (const forbidden of [
+      "1,656",
+      "1656",
+      "1,234",
+      "1234",
+      "478.90",
+      "478.9",
+      "166.56",
+      "56.78",
+      "72.1%",
+    ]) {
+      expect(html).not.toContain(forbidden);
+    }
+
     const text = container.textContent ?? "";
-    expect(text).not.toContain("1,400");
-    expect(text).not.toContain("1,000");
-    expect(text).not.toContain("450");
-    expect(text).not.toContain("150");
-    expect(text).not.toContain("50.00");
-    expect(text).not.toContain("69.0%");
     expect(text).toContain("€••••");
     expect(text).toContain("-€••••");
     expect(text).toContain("•••%");

@@ -167,6 +167,12 @@ export function SpendingBreakdownCard({
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <CardTitle>Where the money goes</CardTitle>
+            <span
+              className="text-sm font-medium text-muted-foreground"
+              data-testid="spending-breakdown-period-title"
+            >
+              {breakdown.title}
+            </span>
             {breakdown.isPartial ? (
               <span
                 className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
@@ -205,9 +211,7 @@ export function SpendingBreakdownCard({
                 onClick={() => onSelectPeriod(option.id)}
                 type="button"
               >
-                <span className={option.isAverage ? "" : "font-mono tabular-nums"}>
-                  {option.label}
-                </span>
+                <span className="tabular-nums">{option.label}</span>
                 {option.isPartial ? (
                   <span
                     className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
@@ -234,7 +238,10 @@ export function SpendingBreakdownCard({
             role="img"
           >
             {breakdown.donutSlices.length > 0 ? (
-              <div className={hideValues ? "select-none blur-sm" : ""}>
+              <div
+                aria-hidden="true"
+                className={hideValues ? "select-none blur-sm" : ""}
+              >
                 <DonutChart
                   innerRadius={DONUT_INNER_RADIUS}
                   outerRadius={DONUT_OUTER_RADIUS}
