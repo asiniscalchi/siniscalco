@@ -238,6 +238,13 @@ export type FxRatesQueryVariables = Exact<{ [key: string]: never; }>;
 
 export type FxRatesQuery = { fxRates: { targetCurrency: string, lastUpdated: string | null, refreshStatus: RefreshAvailability, refreshError: string | null, rates: Array<{ currency: string, rate: string }> } };
 
+export type MonthlySpendingQueryVariables = Exact<{
+  limit?: number | null | undefined;
+}>;
+
+
+export type MonthlySpendingQuery = { monthlySpending: Array<{ month: string, currency: string, isComplete: boolean, total: string, categories: Array<{ category: string, amount: string }> }> };
+
 export type PortfolioHistoryQueryVariables = Exact<{ [key: string]: never; }>;
 
 
