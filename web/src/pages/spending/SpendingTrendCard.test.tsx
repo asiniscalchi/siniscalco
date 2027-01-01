@@ -205,6 +205,67 @@ describe("SpendingTrendCard", () => {
     expect(screen.queryByTestId("spending-trend-partial-2026-04")).toBeNull();
   });
 
+  it("keeps the Partial tick label inside the SVG height and keeps compact bottom space when no month is partial", () => {
+    const partialMonths = [
+      makeMonth("2026-06", [makeCategory("Groceries", "400.000000")], {
+        isComplete: true,
+      }),
+      makeMonth("2026-05", [makeCategory("Groceries", "600.000000")], {
+        isComplete: true,
+      }),
+    ];
+
+    const { unmount } = renderTrendCard(partialMonths, {
+      currentMonth: "2026-06",
+    });
+
+    const partialChart = screen.getByTestId("spending-trend-chart-bars");
+    const partialSvg = partialChart.querySelector("svg.recharts-surface");
+    const svgHeight = Number(partialSvg?.getAttribute("height") ?? 0);
+    expect(svgHeight).toBe(212);
+
+    const partialAxisLine = partialChart.querySelector(
+      "line.recharts-cartesian-axis-line",
+    );
+    const partialAxisY = Number(partialAxisLine?.getAttribute("y1") ?? 0);
+
+    const partialLabel = screen.getByTestId("spending-trend-partial-2026-06");
+    const tickGroup = partialLabel.closest("g");
+    const transform = tickGroup?.getAttribute("transform") ?? "";
+    const match = /translate\([^,]+,\s*([0-9.]+)\)/.exec(transform);
+    expect(match).toBeTruthy();
+    const tickY = Number(match![1]);
+    const partialDy = Number(partialLabel.getAttribute("dy") ?? 0);
+
+    // tickSize=0 & tickMargin=0 align the tick origin with the axis line,
+    // leaving comfortable room below the "Partial" baseline inside the SVG.
+    expect(tickY).toBe(partialAxisY);
+    expect(tickY + partialDy).toBeLessThanOrEqual(svgHeight - 8);
+
+    unmount();
+
+    const completeMonths = [
+      makeMonth("2026-05", [makeCategory("Groceries", "600.000000")], {
+        isComplete: true,
+      }),
+      makeMonth("2026-04", [makeCategory("Groceries", "700.000000")], {
+        isComplete: true,
+      }),
+    ];
+
+    renderTrendCard(completeMonths, { currentMonth: "2026-06" });
+
+    const completeChart = screen.getByTestId("spending-trend-chart-bars");
+    const completeAxisLine = completeChart.querySelector(
+      "line.recharts-cartesian-axis-line",
+    );
+    const completeAxisY = Number(completeAxisLine?.getAttribute("y1") ?? 0);
+
+    // Without partial months, the X-axis stays lower (no reserved space for a Partial row)
+    expect(completeAxisY).toBeGreaterThan(partialAxisY);
+    expect(svgHeight - completeAxisY).toBe(20);
+  });
+
   it("selects a month by clicking or keyboard without focusing the plot SVG, has no tooltip, and shows ordinary/exceptional amounts in the page", () => {
     const onSelectPeriod = vi.fn();
     const months = [
