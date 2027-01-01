@@ -38,6 +38,7 @@ export const MONTHLY_SPENDING_QUERY = gql`
       categories {
         category
         amount
+        isExceptional
       }
     }
   }

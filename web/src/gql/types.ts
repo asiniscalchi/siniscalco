@@ -266,7 +266,7 @@ export type MonthlySpendingQueryVariables = Exact<{
 }>;
 
 
-export type MonthlySpendingQuery = { monthlySpending: Array<{ month: string, currency: string, isComplete: boolean, total: string, categories: Array<{ category: string, amount: string }> }> };
+export type MonthlySpendingQuery = { monthlySpending: Array<{ month: string, currency: string, isComplete: boolean, total: string, categories: Array<{ category: string, amount: string, isExceptional: boolean }> }> };
 
 export type TodosQueryVariables = Exact<{ [key: string]: never; }>;
 
