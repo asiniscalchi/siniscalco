@@ -220,12 +220,32 @@ describe("SpendingTrendCard", () => {
       onSelectPeriod,
     });
 
-    // Plot SVG is not focusable (no frame around the whole plot on click/tap)
+    // Plot SVG is not focusable, and every non-button element inside the plot
+    // (including Recharts' tabindex="-1" zIndex layers like recharts-zIndex-layer_300)
+    // is covered by the scoped outline-none rule so clicks/taps never frame the plot.
     const chartBars = screen.getByTestId("spending-trend-chart-bars");
+    expect(chartBars.getAttribute("class")).toContain(
+      "[&_*:not([role='button'])]:outline-none",
+    );
     const svg = chartBars.querySelector("svg.recharts-surface");
     expect(svg).toBeTruthy();
     expect(svg!.getAttribute("tabindex")).toBeNull();
     expect(svg!.getAttribute("role")).toBeNull();
+
+    const barZIndexLayer = chartBars.querySelector("g.recharts-zIndex-layer_300");
+    expect(barZIndexLayer).toBeTruthy();
+    expect(barZIndexLayer!.getAttribute("tabindex")).toBe("-1");
+    expect(barZIndexLayer!.getAttribute("role")).toBeNull();
+    expect(barZIndexLayer!.matches(":not([role='button'])")).toBe(true);
+
+    // Every Recharts zIndex layer matches :not([role='button'])
+    const zIndexLayers = chartBars.querySelectorAll(
+      'g[class*="recharts-zIndex-layer_"]',
+    );
+    expect(zIndexLayers.length).toBeGreaterThan(0);
+    for (const layer of zIndexLayers) {
+      expect(layer.matches(":not([role='button'])")).toBe(true);
+    }
 
     // No tooltip is rendered
     expect(screen.queryByTestId("spending-trend-tooltip")).toBeNull();
@@ -238,11 +258,18 @@ describe("SpendingTrendCard", () => {
     expect(summary.textContent).toContain("Exceptional");
     expect(summary.textContent).toContain("€400.00");
 
-    // Columns remain keyboard-focusable with visible keyboard focus style
+    // Only the individual columns have role="button" and keep visible keyboard focus
+    const plotButtons = chartBars.querySelectorAll('[role="button"]');
+    expect(plotButtons).toHaveLength(2);
+
     const colMar = screen.getByTestId("spending-trend-column-2026-03");
     const colFeb = screen.getByTestId("spending-trend-column-2026-02");
     expect(colMar.getAttribute("tabindex")).toBe("0");
-    expect(colMar.getAttribute("class")).toContain("focus-visible:outline");
+    const colClass = colMar.getAttribute("class") ?? "";
+    expect(colClass).toContain("outline-none");
+    expect(colClass).toContain("focus-visible:outline-2");
+    expect(colClass).toContain("focus-visible:outline-solid");
+    expect(colClass).toContain("focus-visible:outline-ring");
     expect(colMar.getAttribute("data-selected")).toBe("true");
     expect(colMar.getAttribute("aria-pressed")).toBe("true");
     expect(colFeb.getAttribute("data-selected")).toBe("false");

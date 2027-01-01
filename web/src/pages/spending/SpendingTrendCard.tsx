@@ -153,7 +153,7 @@ export function SpendingTrendCard({
       <g
         aria-label={buildColumnAriaLabel(payload)}
         aria-pressed={isSelected}
-        className="cursor-pointer outline-none focus-visible:outline-2 focus-visible:outline-ring"
+        className="cursor-pointer outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
         data-partial={payload.isPartial ? "true" : "false"}
         data-selected={isSelected ? "true" : "false"}
         data-testid={`spending-trend-column-${payload.month}`}
@@ -431,7 +431,7 @@ export function SpendingTrendCard({
         </div>
 
         <div
-          className="min-w-0 w-full overflow-hidden"
+          className="min-w-0 w-full overflow-hidden [&_*:not([role='button'])]:outline-none"
           data-hidden={hideValues ? "true" : "false"}
           data-testid="spending-trend-chart-bars"
         >
