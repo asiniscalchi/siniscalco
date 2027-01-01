@@ -11,22 +11,34 @@ import {
 } from "@/components/ui/card";
 import {
   type CashRunwayQuery,
+  type MonthlyIncomeQuery,
+  type MonthlyIncomeQueryVariables,
   type MonthlySpendingQuery,
   type MonthlySpendingQueryVariables,
 } from "@/gql/types";
 
+import { buildCashFlowModel } from "./cash-flow-model";
 import { CashRunwayCard } from "./CashRunwayCard";
+import { IncomeEmptyCard, IncomeVsSpendingCard } from "./IncomeVsSpendingCard";
 import {
   buildSpendingModel,
   type SpendingPeriodId,
 } from "./spending-model";
 import {
   CASH_RUNWAY_QUERY,
+  MONTHLY_INCOME_MAX_MONTHS,
+  MONTHLY_INCOME_QUERY,
   MONTHLY_SPENDING_MAX_MONTHS,
   MONTHLY_SPENDING_QUERY,
 } from "./spending-queries";
 import { SpendingBreakdownCard } from "./SpendingBreakdownCard";
 import { SpendingTrendCard } from "./SpendingTrendCard";
+
+function CashFlowHeading() {
+  return (
+    <h1 className="text-2xl font-semibold tracking-tight">Cash flow</h1>
+  );
+}
 
 function SpendingLoadingState({
   label,
@@ -58,10 +70,10 @@ function SpendingEmptyState() {
       data-testid="spending-empty-state"
     >
       <CardHeader>
-        <CardTitle>No spending data yet</CardTitle>
+        <CardTitle>No cash flow data yet</CardTitle>
         <CardDescription>
-          Once monthly spending is recorded, your cash runway and monthly
-          breakdown will appear here.
+          Once monthly income or spending is recorded, your cash runway, cash
+          flow, and monthly breakdown will appear here.
         </CardDescription>
       </CardHeader>
     </Card>
@@ -91,6 +103,28 @@ function SpendingErrorCard({
         </Button>
       </CardFooter>
     </Card>
+  );
+}
+
+function CashFlowSection({
+  incomeMonths,
+  spendingMonths,
+  spendingUnavailable,
+}: {
+  incomeMonths: MonthlyIncomeQuery["monthlyIncome"];
+  spendingMonths: MonthlySpendingQuery["monthlySpending"];
+  spendingUnavailable: boolean;
+}) {
+  const model = useMemo(
+    () => buildCashFlowModel(incomeMonths, spendingMonths),
+    [incomeMonths, spendingMonths],
+  );
+
+  return (
+    <IncomeVsSpendingCard
+      model={model}
+      spendingUnavailable={spendingUnavailable}
+    />
   );
 }
 
@@ -167,19 +201,41 @@ export function SpendingPage() {
     },
   );
 
+  const {
+    data: incomeData,
+    loading: incomeLoading,
+    error: incomeError,
+    refetch: refetchIncome,
+  } = useQuery<MonthlyIncomeQuery, MonthlyIncomeQueryVariables>(
+    MONTHLY_INCOME_QUERY,
+    {
+      variables: { limit: MONTHLY_INCOME_MAX_MONTHS },
+      fetchPolicy: "cache-and-network",
+    },
+  );
+
   const runway = runwayData?.cashRunway;
   const spendingMonths = spendingData?.monthlySpending;
+  const incomeMonths = incomeData?.monthlyIncome;
 
   const isRunwayInitialLoading = runwayLoading && !runway;
   const isSpendingInitialLoading = spendingLoading && !spendingMonths;
+  const isIncomeInitialLoading = incomeLoading && !incomeMonths;
   const isRunwayInitialError = !runwayLoading && Boolean(runwayError) && !runway;
   const isSpendingInitialError =
     !spendingLoading && Boolean(spendingError) && !spendingMonths;
+  const isIncomeInitialError =
+    !incomeLoading && Boolean(incomeError) && !incomeMonths;
 
   const isRunwayEmpty = Boolean(runway && runway.status === "NO_SPENDING_DATA");
   const isSpendingEmpty = Boolean(
     spendingMonths && spendingMonths.length === 0,
   );
+  const isIncomeEmpty = Boolean(incomeMonths && incomeMonths.length === 0);
+
+  const hasRunwayCard = Boolean(runway && runway.status !== "NO_SPENDING_DATA");
+  const hasSpendingData = Boolean(spendingMonths && spendingMonths.length > 0);
+  const hasIncomeData = Boolean(incomeMonths && incomeMonths.length > 0);
 
   function retryRunway() {
     void refetchRunway().catch(() => {});
@@ -189,38 +245,50 @@ export function SpendingPage() {
     void refetchSpending().catch(() => {});
   }
 
-  function retryBoth() {
-    retryRunway();
-    retrySpending();
+  function retryIncome() {
+    void refetchIncome().catch(() => {});
   }
 
-  if (isRunwayInitialLoading && isSpendingInitialLoading) {
+  function retryAll() {
+    retryRunway();
+    retrySpending();
+    retryIncome();
+  }
+
+  if (
+    isRunwayInitialLoading &&
+    isSpendingInitialLoading &&
+    isIncomeInitialLoading
+  ) {
     return (
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-8">
+        <CashFlowHeading />
         <SpendingLoadingState
-          label="Loading spending…"
+          label="Loading cash flow…"
           testId="spending-loading-state"
         />
       </div>
     );
   }
 
-  if (isRunwayEmpty && isSpendingEmpty) {
+  if (isRunwayEmpty && isSpendingEmpty && isIncomeEmpty) {
     return (
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-8">
+        <CashFlowHeading />
         <SpendingEmptyState />
       </div>
     );
   }
 
-  if (isRunwayInitialError && isSpendingInitialError) {
+  if (isRunwayInitialError && isSpendingInitialError && isIncomeInitialError) {
     return (
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-8">
+        <CashFlowHeading />
         <SpendingErrorCard
-          description="The spending requests failed. Try again to reload the page data."
-          onRetry={retryBoth}
+          description="The cash flow requests failed. Try again to reload the page data."
+          onRetry={retryAll}
           testId="spending-error-state"
-          title="Could not load spending"
+          title="Could not load cash flow"
         />
       </div>
     );
@@ -228,6 +296,8 @@ export function SpendingPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-8">
+      <CashFlowHeading />
+
       {isRunwayInitialLoading ? (
         <SpendingLoadingState
           label="Loading cash runway…"
@@ -242,8 +312,31 @@ export function SpendingPage() {
           title="Could not load cash runway"
         />
       ) : null}
-      {runway && runway.status !== "NO_SPENDING_DATA" ? (
-        <CashRunwayCard runway={runway} />
+      {hasRunwayCard ? <CashRunwayCard runway={runway!} /> : null}
+
+      {isIncomeInitialLoading ? (
+        <SpendingLoadingState
+          label="Loading monthly income…"
+          testId="monthly-income-loading-state"
+        />
+      ) : null}
+      {isIncomeInitialError ? (
+        <SpendingErrorCard
+          description="The monthly income request failed. Try again to reload it."
+          onRetry={retryIncome}
+          testId="monthly-income-error-state"
+          title="Could not load monthly income"
+        />
+      ) : null}
+      {hasIncomeData && !isSpendingInitialLoading ? (
+        <CashFlowSection
+          incomeMonths={incomeMonths!}
+          spendingMonths={spendingMonths ?? []}
+          spendingUnavailable={isSpendingInitialError}
+        />
+      ) : null}
+      {isIncomeEmpty && (hasSpendingData || hasRunwayCard) ? (
+        <IncomeEmptyCard />
       ) : null}
 
       {isSpendingInitialLoading ? (
@@ -260,8 +353,8 @@ export function SpendingPage() {
           title="Could not load monthly spending"
         />
       ) : null}
-      {spendingMonths && spendingMonths.length > 0 ? (
-        <SpendingChartsSection months={spendingMonths} runway={runway} />
+      {hasSpendingData ? (
+        <SpendingChartsSection months={spendingMonths!} runway={runway} />
       ) : null}
     </div>
   );
