@@ -390,4 +390,54 @@ describe("MonthlySpendingCard", () => {
       screen.getByTestId("spending-row-2026-05-HOUSING").textContent,
     ).toContain("HOUSING");
   });
+
+  it("wraps long and unbroken category names without truncation or horizontal overflow", async () => {
+    const longWithSpaces =
+      "Household utilities, repairs and recurring home maintenance";
+    const longWithoutSpaces =
+      "SuperLongUnbrokenMacroCategoryNameWithoutAnySpacesAtAllForMobileTesting";
+
+    mockSpending([
+      {
+        month: "2026-05",
+        currency: "EUR",
+        isComplete: true,
+        total: "650.000000",
+        categories: [
+          { category: longWithSpaces, amount: "400.000000" },
+          { category: longWithoutSpaces, amount: "250.000000" },
+        ],
+      },
+    ]);
+
+    renderCard();
+
+    expect(await screen.findByText("Monthly spending")).toBeTruthy();
+
+    const legend = screen.getByTestId("spending-category-legend");
+    for (const name of [longWithSpaces, longWithoutSpaces]) {
+      const legendLabel = Array.from(legend.querySelectorAll("span")).find(
+        (el) => el.textContent === name,
+      );
+      expect(legendLabel).toBeTruthy();
+      expect(legendLabel!.className).not.toContain("truncate");
+      expect(legendLabel!.className).not.toContain("whitespace-nowrap");
+      expect(legendLabel!.className).toContain("min-w-0");
+      expect(legendLabel!.className).toContain("wrap-anywhere");
+      expect(legendLabel!.parentElement?.className).toContain("min-w-0");
+      expect(legendLabel!.parentElement?.className).toContain("max-w-full");
+
+      const row = screen.getByTestId(`spending-row-2026-05-${name}`);
+      const rowLabel = Array.from(row.querySelectorAll("span")).find(
+        (el) => el.textContent === name,
+      );
+      expect(rowLabel).toBeTruthy();
+      expect(rowLabel!.className).not.toContain("truncate");
+      expect(rowLabel!.className).not.toContain("whitespace-nowrap");
+      expect(rowLabel!.className).toContain("min-w-0");
+      expect(rowLabel!.className).toContain("wrap-anywhere");
+      expect(row.className).toContain("min-w-0");
+      expect(rowLabel!.parentElement?.className).toContain("min-w-0");
+    }
+  });
 });
