@@ -714,4 +714,99 @@ describe("IncomeVsSpendingCard", () => {
     expect(wideInnerGap).toBeLessThanOrEqual(2.5);
     expect(wideOuterGap).toBeGreaterThanOrEqual(wideInnerGap * 5);
   });
+
+  it("shows regular-income-only difference first and prominent with all-income following, and shows only one figure when there is no occasional income", () => {
+    // Case 1: Occasional income present in average and in Feb 2026, absent in Jan 2026
+    const incomeWithOccasional = [
+      makeIncome("2026-01", [
+        { source: "Unemployment benefit", amount: "1200.000000" },
+      ]),
+      makeIncome("2026-02", [
+        { source: "Unemployment benefit", amount: "1200.000000" },
+        { source: "Family gift", amount: "2000.000000", isOccasional: true },
+      ]),
+    ];
+    const spending = [
+      makeSpending("2026-01", "2000.000000"),
+      makeSpending("2026-02", "2000.000000"),
+    ];
+
+    const { unmount } = renderCard(incomeWithOccasional, spending);
+
+    // Average view (has occasional income): regular-income-only first and prominent, all-income follows
+    const avgDiff = screen.getByTestId("cash-flow-difference");
+    const avgPrimary = within(avgDiff).getByTestId("cash-flow-difference-primary");
+    const avgSecondary = within(avgDiff).getByTestId(
+      "cash-flow-difference-secondary",
+    );
+    expect(
+      avgPrimary.compareDocumentPosition(avgSecondary) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(avgPrimary.textContent).toContain("Regular income only");
+    expect(avgPrimary.textContent).toContain("From savings");
+    expect(avgPrimary.textContent).toContain("€800.00");
+    expect(avgSecondary.textContent).toContain("All income");
+    expect(avgSecondary.textContent).toContain("Put aside");
+    expect(avgSecondary.textContent).toContain("€200.00");
+    expect(avgPrimary.innerHTML).toContain("text-base");
+    expect(avgSecondary.innerHTML).not.toContain("text-base");
+
+    // Selected month WITH occasional income (Feb 2026): regular-income-only first and prominent, all-income follows
+    fireEvent.click(screen.getByTestId("cash-flow-column-2026-02"));
+    const febDiff = screen.getByTestId("cash-flow-difference");
+    const febPrimary = within(febDiff).getByTestId("cash-flow-difference-primary");
+    const febSecondary = within(febDiff).getByTestId(
+      "cash-flow-difference-secondary",
+    );
+    expect(
+      febPrimary.compareDocumentPosition(febSecondary) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(febPrimary.textContent).toContain("Regular income only");
+    expect(febPrimary.textContent).toContain("From savings");
+    expect(febPrimary.textContent).toContain("€800.00");
+    expect(febSecondary.textContent).toContain("All income");
+    expect(febSecondary.textContent).toContain("Put aside");
+    expect(febSecondary.textContent).toContain("€1,200.00");
+    expect(febPrimary.innerHTML).toContain("text-base");
+    expect(febSecondary.innerHTML).not.toContain("text-base");
+
+    // Selected month WITHOUT occasional income (Jan 2026): show only one figure
+    fireEvent.click(screen.getByTestId("cash-flow-column-2026-01"));
+    const janDiff = screen.getByTestId("cash-flow-difference");
+    const janPrimary = within(janDiff).getByTestId("cash-flow-difference-primary");
+    expect(janPrimary.textContent).toContain("From savings");
+    expect(janPrimary.textContent).toContain("€800.00");
+    expect(
+      within(janDiff).queryByTestId("cash-flow-difference-secondary"),
+    ).toBeNull();
+    expect(janDiff.textContent).not.toContain("All income");
+    expect(janDiff.textContent).not.toContain("Regular income only");
+
+    unmount();
+
+    // Case 2: Average WITHOUT any occasional income: show only one figure
+    const regularOnlyIncome = [
+      makeIncome("2026-01", [
+        { source: "Unemployment benefit", amount: "1200.000000" },
+      ]),
+      makeIncome("2026-02", [
+        { source: "Unemployment benefit", amount: "1200.000000" },
+      ]),
+    ];
+    renderCard(regularOnlyIncome, spending);
+
+    const regAvgDiff = screen.getByTestId("cash-flow-difference");
+    const regAvgPrimary = within(regAvgDiff).getByTestId(
+      "cash-flow-difference-primary",
+    );
+    expect(regAvgPrimary.textContent).toContain("From savings");
+    expect(regAvgPrimary.textContent).toContain("€800.00");
+    expect(
+      within(regAvgDiff).queryByTestId("cash-flow-difference-secondary"),
+    ).toBeNull();
+    expect(regAvgDiff.textContent).not.toContain("All income");
+    expect(regAvgDiff.textContent).not.toContain("Regular income only");
+  });
 });
