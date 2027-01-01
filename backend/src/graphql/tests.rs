@@ -3899,3 +3899,139 @@ async fn graphql_cash_runway_returns_ready_and_unavailable_states_with_exact_dec
         })
     );
 }
+
+#[tokio::test]
+async fn graphql_monthly_income_returns_empty_list_when_none_stored() {
+    let pool = test_pool().await;
+    let app = build_router(pool);
+
+    let res = gql(
+        app,
+        "{ monthlyIncome(limit: 6) { month currency isComplete total sources { source amount isOccasional } } }",
+    )
+    .await;
+
+    assert!(res["errors"].is_null(), "{res}");
+    assert_eq!(res["data"]["monthlyIncome"], json!([]));
+}
+
+#[tokio::test]
+async fn graphql_monthly_income_returns_recent_months_with_exact_decimals_occasional_flag_zero_income_and_limit()
+ {
+    let pool = test_pool().await;
+
+    crate::set_monthly_income(
+        &pool,
+        crate::SetMonthlyIncomeInput {
+            month: crate::SpendingMonth::try_from("2026-01").unwrap(),
+            currency: Currency::Eur,
+            is_complete: true,
+            sources: vec![],
+        },
+    )
+    .await
+    .unwrap();
+
+    crate::set_monthly_income(
+        &pool,
+        crate::SetMonthlyIncomeInput {
+            month: crate::SpendingMonth::try_from("2026-02").unwrap(),
+            currency: Currency::Eur,
+            is_complete: true,
+            sources: vec![
+                crate::MonthlyIncomeSourceInput {
+                    source: "Dividends".to_string(),
+                    amount: amt("220.45"),
+                    is_occasional: false,
+                },
+                crate::MonthlyIncomeSourceInput {
+                    source: "Unemployment benefit".to_string(),
+                    amount: amt("1150.00"),
+                    is_occasional: false,
+                },
+                crate::MonthlyIncomeSourceInput {
+                    source: "Family".to_string(),
+                    amount: amt("500.00"),
+                    is_occasional: true,
+                },
+            ],
+        },
+    )
+    .await
+    .unwrap();
+
+    crate::set_monthly_income(
+        &pool,
+        crate::SetMonthlyIncomeInput {
+            month: crate::SpendingMonth::try_from("2026-03").unwrap(),
+            currency: Currency::Chf,
+            is_complete: false,
+            sources: vec![crate::MonthlyIncomeSourceInput {
+                source: "Consulting".to_string(),
+                amount: amt("800.123456"),
+                is_occasional: true,
+            }],
+        },
+    )
+    .await
+    .unwrap();
+
+    let all_res = gql(
+        build_router(pool.clone()),
+        "{ monthlyIncome { month currency isComplete total sources { source amount isOccasional } } }",
+    )
+    .await;
+    assert!(all_res["errors"].is_null(), "{all_res}");
+    assert_eq!(
+        all_res["data"]["monthlyIncome"],
+        json!([
+            {
+                "month": "2026-03",
+                "currency": "CHF",
+                "isComplete": false,
+                "total": "800.123456",
+                "sources": [
+                    { "source": "Consulting", "amount": "800.123456", "isOccasional": true }
+                ]
+            },
+            {
+                "month": "2026-02",
+                "currency": "EUR",
+                "isComplete": true,
+                "total": "1870.450000",
+                "sources": [
+                    { "source": "Unemployment benefit", "amount": "1150.000000", "isOccasional": false },
+                    { "source": "Family", "amount": "500.000000", "isOccasional": true },
+                    { "source": "Dividends", "amount": "220.450000", "isOccasional": false }
+                ]
+            },
+            {
+                "month": "2026-01",
+                "currency": "EUR",
+                "isComplete": true,
+                "total": "0.000000",
+                "sources": []
+            }
+        ])
+    );
+
+    let limited = gql(
+        build_router(pool.clone()),
+        "{ monthlyIncome(limit: 2) { month total } }",
+    )
+    .await;
+    assert!(limited["errors"].is_null(), "{limited}");
+    assert_eq!(
+        limited["data"]["monthlyIncome"],
+        json!([
+            { "month": "2026-03", "total": "800.123456" },
+            { "month": "2026-02", "total": "1870.450000" }
+        ])
+    );
+
+    let invalid = gql(build_router(pool), "{ monthlyIncome(limit: 0) { month } }").await;
+    assert_eq!(
+        invalid["errors"][0]["message"],
+        json!("limit must be positive")
+    );
+}
