@@ -315,4 +315,79 @@ describe("MonthlySpendingCard", () => {
       "blur-sm",
     );
   });
+
+  it("assigns the same colour and one legend entry to categories differing only by case while keeping each month's spelling", async () => {
+    mockSpending([
+      {
+        month: "2026-06",
+        currency: "EUR",
+        isComplete: true,
+        total: "1300.000000",
+        categories: [
+          { category: "Housing", amount: "900.000000" },
+          { category: "Food", amount: "400.000000" },
+        ],
+      },
+      {
+        month: "2026-05",
+        currency: "EUR",
+        isComplete: true,
+        total: "1200.000000",
+        categories: [
+          { category: "HOUSING", amount: "850.000000" },
+          { category: "food", amount: "350.000000" },
+        ],
+      },
+    ]);
+
+    renderCard();
+
+    expect(await screen.findByText("Monthly spending")).toBeTruthy();
+
+    const foodJunColor = screen
+      .getByTestId("spending-dot-2026-06-Food")
+      .getAttribute("data-color");
+    const foodMayColor = screen
+      .getByTestId("spending-dot-2026-05-food")
+      .getAttribute("data-color");
+    const foodJunSegColor = screen
+      .getByTestId("spending-segment-2026-06-Food")
+      .getAttribute("data-color");
+    const foodMaySegColor = screen
+      .getByTestId("spending-segment-2026-05-food")
+      .getAttribute("data-color");
+
+    expect(foodJunColor).toBeTruthy();
+    expect(foodMayColor).toBe(foodJunColor);
+    expect(foodJunSegColor).toBe(foodJunColor);
+    expect(foodMaySegColor).toBe(foodJunColor);
+
+    const housingJunColor = screen
+      .getByTestId("spending-dot-2026-06-Housing")
+      .getAttribute("data-color");
+    const housingMayColor = screen
+      .getByTestId("spending-dot-2026-05-HOUSING")
+      .getAttribute("data-color");
+    expect(housingJunColor).toBeTruthy();
+    expect(housingMayColor).toBe(housingJunColor);
+    expect(housingJunColor).not.toBe(foodJunColor);
+
+    // Legend must deduplicate case variants (only 2 entries total)
+    const legend = screen.getByTestId("spending-category-legend");
+    expect(legend.children).toHaveLength(2);
+
+    // Each month keeps its own spelling in its rows
+    expect(
+      screen.getByTestId("spending-row-2026-06-Food").textContent,
+    ).toContain("Food");
+    expect(
+      screen.getByTestId("spending-row-2026-05-food").textContent,
+    ).toContain("food");
+    expect(
+      screen.getByTestId("spending-row-2026-06-Housing").textContent,
+    ).toContain("Housing");
+    expect(
+      screen.getByTestId("spending-row-2026-05-HOUSING").textContent,
+    ).toContain("HOUSING");
+  });
 });
