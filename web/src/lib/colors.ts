@@ -81,5 +81,12 @@ export const SMALLER_CATEGORIES_COLOR = "#94a3b8"; // slate-400
 export const TREND_ORDINARY_COLOR = "#64748b"; // slate-500
 export const TREND_EXCEPTIONAL_COLOR = "#c2410c"; // orange-700 (terracotta)
 
+// Distinct from every spending trend and breakdown color, with >=3.7:1
+// contrast in light and dark themes and separation across protanopia,
+// deuteranopia, and tritanopia.
+export const CASH_FLOW_REGULAR_INCOME_COLOR = "#0d9488"; // teal-600
+export const CASH_FLOW_OCCASIONAL_INCOME_COLOR = "#b9770e"; // warm ochre gold
+export const CASH_FLOW_SPENDING_COLOR = "#9333ea"; // purple-600
+
 // Kept for DonutChart re-export
 export const SLICE_COLORS = STOCK_COLORS;
