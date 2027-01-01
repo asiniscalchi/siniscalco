@@ -7,8 +7,9 @@ use crate::{
     fmt_opt_amount, get_account, get_account_value_summary, get_asset, get_portfolio_summary,
     get_transaction, list_account_balances, list_account_positions, list_account_summaries,
     list_all_cash_movements, list_asset_transactions, list_assets, list_cash_movements,
-    list_currencies, list_fx_rate_summary, list_portfolio_snapshots, list_todos, list_transactions,
-    list_transfers, list_transfers_by_account, storage::StorageError,
+    list_currencies, list_fx_rate_summary, list_monthly_spending, list_portfolio_snapshots,
+    list_todos, list_transactions, list_transfers, list_transfers_by_account,
+    storage::StorageError,
 };
 
 use super::types::*;
@@ -348,6 +349,43 @@ impl QueryRoot {
             .map_err(storage_to_gql)?;
         let (refresh_status, refresh_error) = read_fx_refresh_status(fx_status).await;
         Ok(to_fx_rate_summary(summary, refresh_status, refresh_error))
+    }
+
+    async fn monthly_spending(
+        &self,
+        ctx: &Context<'_>,
+        limit: Option<i32>,
+    ) -> async_graphql::Result<Vec<MonthlySpendingMonth>> {
+        let pool = ctx.data::<SqlitePool>()?;
+        let limit = match limit {
+            Some(n) if n <= 0 => {
+                return Err(async_graphql::Error::new("limit must be positive"));
+            }
+            Some(n) => Some(n as usize),
+            None => None,
+        };
+        let months = list_monthly_spending(pool, limit)
+            .await
+            .map_err(storage_to_gql)?;
+        Ok(months.into_iter().map(to_monthly_spending_month).collect())
+    }
+}
+
+fn to_monthly_spending_month(month: crate::MonthlySpendingMonthRecord) -> MonthlySpendingMonth {
+    MonthlySpendingMonth {
+        month: month.month.to_string(),
+        currency: month.currency.as_str().to_string(),
+        is_complete: month.is_complete,
+        total: fmt_amount(&month.total),
+        updated_at: month.updated_at,
+        categories: month
+            .categories
+            .into_iter()
+            .map(|c| MonthlySpendingCategory {
+                category: c.category,
+                amount: fmt_amount(&c.amount),
+            })
+            .collect(),
     }
 }
 
