@@ -1,19 +1,12 @@
-import { useQuery } from "@apollo/client/react";
 import { useMemo } from "react";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  type MonthlySpendingQuery,
-  type MonthlySpendingQueryVariables,
-} from "@/gql/types";
+import { type MonthlySpendingQuery } from "@/gql/types";
 import { SPENDING_CATEGORY_COLORS } from "@/lib/colors";
 import { MoneyText } from "@/lib/money";
 import { useUiState } from "@/lib/ui-state";
 
-import {
-  MONTHLY_SPENDING_MAX_MONTHS,
-  MONTHLY_SPENDING_QUERY,
-} from "./spending-queries";
+import { MONTHLY_SPENDING_MAX_MONTHS } from "./spending-queries";
 
 function getCurrentCalendarMonth(now: Date = new Date()): string {
   const year = now.getFullYear();
@@ -68,26 +61,13 @@ function buildCategoryColorIndex(
 export function MonthlySpendingCard({
   months: providedMonths,
 }: {
-  months?: MonthlySpendingQuery["monthlySpending"] | null;
-} = {}) {
+  months: MonthlySpendingQuery["monthlySpending"];
+}) {
   const { hideValues } = useUiState();
-  const isControlled = providedMonths !== undefined;
-  const { data, loading, error } = useQuery<
-    MonthlySpendingQuery,
-    MonthlySpendingQueryVariables
-  >(MONTHLY_SPENDING_QUERY, {
-    variables: { limit: MONTHLY_SPENDING_MAX_MONTHS },
-    fetchPolicy: "cache-and-network",
-    skip: isControlled,
-  });
 
   const months = useMemo(
-    () =>
-      (isControlled
-        ? (providedMonths ?? [])
-        : (data?.monthlySpending ?? [])
-      ).slice(0, MONTHLY_SPENDING_MAX_MONTHS),
-    [isControlled, providedMonths, data],
+    () => providedMonths.slice(0, MONTHLY_SPENDING_MAX_MONTHS),
+    [providedMonths],
   );
 
   const { colorByKey, legendEntries } = useMemo(
@@ -110,10 +90,7 @@ export function MonthlySpendingCard({
     return map;
   }, [months]);
 
-  if (
-    (!isControlled && ((loading && !data) || (error && !data))) ||
-    months.length === 0
-  ) {
+  if (months.length === 0) {
     return null;
   }
 
