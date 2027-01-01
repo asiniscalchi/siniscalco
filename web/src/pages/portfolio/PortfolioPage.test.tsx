@@ -1,5 +1,4 @@
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -12,7 +11,6 @@ import {
   ApolloClient,
   HttpLink,
   InMemoryCache,
-  NetworkStatus,
 } from "@apollo/client";
 import { ApolloProvider } from "@apollo/client/react";
 
@@ -606,194 +604,40 @@ describe("PortfolioPage", () => {
     expect(screen.getByText("+€6.00")).toBeTruthy();
   });
 
-  it("renders the monthly spending card on the portfolio page when spending data exists", async () => {
+  it("does not render or request cash runway or monthly spending when cash data exists", async () => {
+    const requestedQueries: string[] = [];
+
     vi.mocked(fetch).mockImplementation((_input, init) => {
       const body = init?.body
         ? (JSON.parse(String(init.body)) as { query: string })
         : null;
       const query = body?.query ?? "";
-
-      if (query.includes("monthlySpending")) {
-        return gqlResponse({
-          monthlySpending: [
-            {
-              month: "2026-03",
-              currency: "EUR",
-              isComplete: true,
-              total: "1250.000000",
-              categories: [
-                { category: "Housing", amount: "900.000000" },
-                { category: "Groceries", amount: "350.000000" },
-              ],
-            },
-          ],
-        });
-      }
-
-      if (query.includes("portfolio")) {
-        return gqlResponse({
-          portfolio: {
-            displayCurrency: "EUR",
-            totalValueStatus: "OK",
-            totalValueAmount: "500.00000000",
-            accountTotals: [],
-            cashByCurrency: [
-              {
-                currency: "EUR",
-                amount: "500.00000000",
-                convertedAmount: "500.00000000",
-              },
-            ],
-            fxLastUpdated: null,
-            fxRefreshStatus: "AVAILABLE",
-            fxRefreshError: null,
-            allocationTotals: [{ label: "Cash", amount: "500.00000000" }],
-            allocationIsPartial: false,
-            holdings: [],
-            holdingsIsPartial: false,
-          },
-        });
-      }
-
-      if (query.includes("fxRates")) {
-        return gqlResponse({ fxRates: defaultFxRates });
-      }
-
-      throw new Error(`Unhandled GQL query: ${query}`);
-    });
-
-    renderPortfolioPage();
-
-    expect((await screen.findAllByText("€500.00")).length).toBeGreaterThan(0);
-    expect(await screen.findByText("Monthly spending")).toBeTruthy();
-    expect(screen.getByText("€1,250.00")).toBeTruthy();
-    expect(screen.getByText("€900.00")).toBeTruthy();
-  });
-
-  it("keeps the portfolio page working when loading monthly spending fails", async () => {
-    vi.mocked(fetch).mockImplementation((_input, init) => {
-      const body = init?.body
-        ? (JSON.parse(String(init.body)) as { query: string })
-        : null;
-      const query = body?.query ?? "";
-
-      if (query.includes("monthlySpending")) {
-        return Promise.reject(new Error("spending endpoint failed"));
-      }
-
-      if (query.includes("portfolio")) {
-        return gqlResponse({
-          portfolio: {
-            displayCurrency: "EUR",
-            totalValueStatus: "OK",
-            totalValueAmount: "500.00000000",
-            accountTotals: [],
-            cashByCurrency: [
-              {
-                currency: "EUR",
-                amount: "500.00000000",
-                convertedAmount: "500.00000000",
-              },
-            ],
-            fxLastUpdated: null,
-            fxRefreshStatus: "AVAILABLE",
-            fxRefreshError: null,
-            allocationTotals: [{ label: "Cash", amount: "500.00000000" }],
-            allocationIsPartial: false,
-            holdings: [],
-            holdingsIsPartial: false,
-          },
-        });
-      }
-
-      if (query.includes("fxRates")) {
-        return gqlResponse({ fxRates: defaultFxRates });
-      }
-
-      throw new Error(`Unhandled GQL query: ${query}`);
-    });
-
-    const { client } = renderPortfolioPage();
-
-    expect((await screen.findAllByText("€500.00")).length).toBeGreaterThan(0);
-    await waitFor(() => {
-      const query = [...client.getObservableQueries("active")].find(
-        (q) => q.queryName === "MonthlySpending",
-      );
-      expect(query).toBeDefined();
-      const result = query!.getCurrentResult();
-      expect(result.loading).toBe(false);
-      expect(result.networkStatus).toBe(NetworkStatus.error);
-      expect(result.error).toBeDefined();
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(screen.getByText("Allocation")).toBeTruthy();
-    expect(screen.queryByText("Monthly spending")).toBeNull();
-  });
-
-  it("renders the cash runway card at the top of the portfolio page when runway data exists", async () => {
-    vi.mocked(fetch).mockImplementation((_input, init) => {
-      const body = init?.body
-        ? (JSON.parse(String(init.body)) as { query: string })
-        : null;
-      const query = body?.query ?? "";
-
-      if (query.includes("cashRunway")) {
-        return gqlResponse({
-          cashRunway: {
-            status: "OK",
-            displayCurrency: "EUR",
-            cashAmount: "60000.000000",
-            monthsUsed: ["2026-01", "2026-02", "2026-03"],
-            isStale: false,
-            allSpending: {
-              averageMonthlySpending: "3000.000000",
-              runwayMonths: 20,
-              runwayYears: 1,
-              runwayRemainingMonths: 8,
-              exactMonths: "20.000000",
-            },
-            withoutExceptional: {
-              averageMonthlySpending: "2500.000000",
-              runwayMonths: 24,
-              runwayYears: 2,
-              runwayRemainingMonths: 0,
-              exactMonths: "24.000000",
-            },
-          },
-        });
-      }
+      requestedQueries.push(query);
 
       if (query.includes("portfolioHistory")) {
         return gqlResponse({ portfolioHistory: [] });
       }
 
-      if (query.includes("monthlySpending")) {
-        return gqlResponse({ monthlySpending: [] });
-      }
-
       if (query.includes("portfolio")) {
         return gqlResponse({
           portfolio: {
             displayCurrency: "EUR",
             totalValueStatus: "OK",
-            totalValueAmount: "60000.000000",
+            totalValueAmount: "500.00000000",
             gain24hAmount: null,
             totalGainAmount: null,
             accountTotals: [],
             cashByCurrency: [
               {
                 currency: "EUR",
-                amount: "60000.000000",
-                convertedAmount: "60000.000000",
+                amount: "500.00000000",
+                convertedAmount: "500.00000000",
               },
             ],
             fxLastUpdated: null,
             fxRefreshStatus: "AVAILABLE",
             fxRefreshError: null,
-            allocationTotals: [{ label: "Cash", amount: "60000.000000" }],
+            allocationTotals: [{ label: "Cash", amount: "500.00000000" }],
             allocationIsPartial: false,
             holdings: [],
             holdingsIsPartial: false,
@@ -805,18 +649,77 @@ describe("PortfolioPage", () => {
         return gqlResponse({ fxRates: defaultFxRates });
       }
 
-      throw new Error(`Unhandled GQL query: ${query}`);
+      if (query.includes("assets")) {
+        return gqlResponse({ assets: [] });
+      }
+
+      return Promise.reject(new Error(`Unexpected GQL query: ${query}`));
     });
 
     renderPortfolioPage();
 
-    const runwayCard = await screen.findByTestId("cash-runway-card");
-    const allocationHeading = await screen.findByText("Allocation");
-    expect(runwayCard.textContent).toContain("1 year 8 months");
-    expect(runwayCard.textContent).toContain("2 years");
+    expect((await screen.findAllByText("€500.00")).length).toBeGreaterThan(0);
+    expect(screen.getByText("Allocation")).toBeTruthy();
+    expect(screen.queryByTestId("cash-runway-card")).toBeNull();
+    expect(screen.queryByTestId("monthly-spending-card")).toBeNull();
+    expect(screen.queryByText("Cash runway")).toBeNull();
+    expect(screen.queryByText("Monthly spending")).toBeNull();
     expect(
-      runwayCard.compareDocumentPosition(allocationHeading) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+      requestedQueries.some((q) => q.includes("cashRunway")),
+    ).toBe(false);
+    expect(
+      requestedQueries.some((q) => q.includes("monthlySpending")),
+    ).toBe(false);
+  });
+
+  it("does not render or request cash runway or monthly spending when there is no cash data", async () => {
+    const requestedQueries: string[] = [];
+
+    vi.mocked(fetch).mockImplementation((_input, init) => {
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as { query: string })
+        : null;
+      const query = body?.query ?? "";
+      requestedQueries.push(query);
+
+      if (query.includes("portfolio")) {
+        return gqlResponse({
+          portfolio: {
+            displayCurrency: "EUR",
+            totalValueStatus: "OK",
+            totalValueAmount: "0.00000000",
+            gain24hAmount: null,
+            totalGainAmount: null,
+            accountTotals: [],
+            cashByCurrency: [],
+            fxLastUpdated: null,
+            fxRefreshStatus: "AVAILABLE",
+            fxRefreshError: null,
+            allocationTotals: [],
+            allocationIsPartial: false,
+            holdings: [],
+            holdingsIsPartial: false,
+          },
+        });
+      }
+
+      if (query.includes("fxRates")) {
+        return gqlResponse({ fxRates: defaultFxRates });
+      }
+
+      return Promise.reject(new Error(`Unexpected GQL query: ${query}`));
+    });
+
+    renderPortfolioPage();
+
+    expect(await screen.findByText("No portfolio cash data yet")).toBeTruthy();
+    expect(screen.queryByTestId("cash-runway-card")).toBeNull();
+    expect(screen.queryByTestId("monthly-spending-card")).toBeNull();
+    expect(
+      requestedQueries.some((q) => q.includes("cashRunway")),
+    ).toBe(false);
+    expect(
+      requestedQueries.some((q) => q.includes("monthlySpending")),
+    ).toBe(false);
   });
 });
