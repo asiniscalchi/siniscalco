@@ -711,6 +711,19 @@ export function SpendingTrendCard({
                 Partial
               </span>
             ) : null}
+            <span>
+              Total:{" "}
+              <MoneyText
+                className={`font-medium ${
+                  selectedMonth.totalMicros < 0n && !hideValues
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : "text-foreground"
+                }`}
+                currency={selectedMonth.currency}
+                hidden={hideValues}
+                value={selectedMonth.total}
+              />
+            </span>
             <span className="inline-flex items-center gap-1.5">
               <span
                 aria-hidden="true"
