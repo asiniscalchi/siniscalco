@@ -6,7 +6,14 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  type NavigateFunction,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PrimaryNav, type PrimaryNavItem } from "./PrimaryNav";
@@ -85,24 +92,57 @@ function mockElementWidths() {
   );
 }
 
-function LocationProbe() {
+function LocationProbe({
+  onNavigateReady,
+}: {
+  onNavigateReady?: (navigate: NavigateFunction) => void;
+}) {
   const location = useLocation();
+  const navigate = useNavigate();
+  onNavigateReady?.(navigate);
   return <div data-testid="location-pathname">{location.pathname}</div>;
 }
 
 function renderNav(
   initialEntries: string[] = ["/portfolio"],
   items: readonly PrimaryNavItem[] = DEFAULT_ITEMS,
+  initialIndex?: number,
 ) {
-  return render(
-    <MemoryRouter initialEntries={initialEntries}>
+  let latestNavigate: NavigateFunction | null = null;
+  const view = render(
+    <MemoryRouter initialEntries={initialEntries} initialIndex={initialIndex}>
       <PrimaryNav items={items} />
       <Routes>
-        <Route path="*" element={<LocationProbe />} />
+        <Route
+          path="*"
+          element={
+            <LocationProbe
+              onNavigateReady={(navigate) => {
+                latestNavigate = navigate;
+              }}
+            />
+          }
+        />
       </Routes>
       <button type="button">Outside control</button>
     </MemoryRouter>,
   );
+
+  return {
+    ...view,
+    navigate: (to: string | number) => {
+      if (!latestNavigate) {
+        throw new Error("Router navigate function is not initialized");
+      }
+      act(() => {
+        if (typeof to === "number") {
+          latestNavigate!(to);
+        } else {
+          latestNavigate!(to);
+        }
+      });
+    },
+  };
 }
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
@@ -286,6 +326,63 @@ describe("PrimaryNav", () => {
     const menu = document.getElementById(menuId)!;
     fireEvent.click(within(menu).getByRole("link", { name: "Spending" }));
 
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(menuId)).toBeNull();
+  });
+
+  it("closes the menu for good on browser back/forward and any other page change", () => {
+    availableWidth = 180;
+    requiredWidth = 340;
+
+    const { navigate } = renderNav(["/portfolio", "/accounts"], DEFAULT_ITEMS, 1);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const button = within(nav).getByRole("button", { name: "Navigation menu" });
+    const menuId = button.getAttribute("aria-controls")!;
+
+    // Open on /accounts, go back to /portfolio, then forward to /accounts
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(document.getElementById(menuId)).toBeTruthy();
+
+    navigate(-1);
+    expect(screen.getByTestId("location-pathname").textContent).toBe(
+      "/portfolio",
+    );
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(menuId)).toBeNull();
+
+    navigate(1);
+    expect(screen.getByTestId("location-pathname").textContent).toBe(
+      "/accounts",
+    );
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(menuId)).toBeNull();
+
+    // Open on /accounts, navigate to another page, then go back
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+
+    navigate("/todos");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(menuId)).toBeNull();
+
+    navigate(-1);
+    expect(screen.getByTestId("location-pathname").textContent).toBe(
+      "/accounts",
+    );
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(menuId)).toBeNull();
+
+    // Open on /accounts, change query/hash, then go back
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+
+    navigate("/accounts?view=details");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(menuId)).toBeNull();
+
+    navigate(-1);
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(document.getElementById(menuId)).toBeNull();
   });
