@@ -1,0 +1,542 @@
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  CASH_FLOW_OCCASIONAL_INCOME_COLOR,
+  CASH_FLOW_REGULAR_INCOME_COLOR,
+  CASH_FLOW_SPENDING_COLOR,
+} from "@/lib/colors";
+import { UiStateProvider } from "@/lib/ui-state-provider";
+import { ResizeObserverMock } from "@/test/browser-mocks";
+
+import {
+  buildCashFlowModel,
+  type IncomeMonthData,
+} from "./cash-flow-model";
+import { IncomeEmptyCard, IncomeVsSpendingCard } from "./IncomeVsSpendingCard";
+import {
+  formatExactAmount,
+  parseExactAmount,
+  type SpendingMonthData,
+} from "./spending-model";
+
+function makeIncome(
+  month: string,
+  sources: Array<{ source: string; amount: string; isOccasional?: boolean }>,
+  options: { currency?: string; isComplete?: boolean; total?: string } = {},
+): IncomeMonthData {
+  const sum = sources.reduce((acc, s) => acc + parseExactAmount(s.amount), 0n);
+  return {
+    month,
+    currency: options.currency ?? "EUR",
+    isComplete: options.isComplete ?? true,
+    total: options.total ?? formatExactAmount(sum),
+    sources: sources.map((s) => ({
+      source: s.source,
+      amount: s.amount,
+      isOccasional: s.isOccasional ?? false,
+    })),
+  };
+}
+
+function makeSpending(
+  month: string,
+  amount: string,
+  options: { currency?: string; isComplete?: boolean } = {},
+): SpendingMonthData {
+  return {
+    month,
+    currency: options.currency ?? "EUR",
+    isComplete: options.isComplete ?? true,
+    total: amount,
+    categories: [{ category: "Living", amount, isExceptional: false }],
+  };
+}
+
+function renderCard(
+  income: IncomeMonthData[],
+  spending: SpendingMonthData[],
+  options: { currentMonth?: string; spendingUnavailable?: boolean } = {},
+) {
+  const model = buildCashFlowModel(
+    income,
+    spending,
+    options.currentMonth ?? "2026-06",
+  );
+  return render(
+    <UiStateProvider>
+      <IncomeVsSpendingCard
+        model={model}
+        spendingUnavailable={options.spendingUnavailable}
+      />
+    </UiStateProvider>,
+  );
+}
+
+describe("IncomeVsSpendingCard", () => {
+  afterEach(() => {
+    cleanup();
+    window.localStorage.clear();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("renders up to 6 months oldest-left with side-by-side income (regular+occasional) and spending columns, distinct colors, and opens on the complete-months average", () => {
+    const income = [
+      makeIncome("2026-03", [
+        { source: "Unemployment benefit", amount: "1200.000000" },
+        { source: "Family gift", amount: "3000.000000", isOccasional: true },
+      ]),
+      makeIncome("2026-02", [
+        { source: "Unemployment benefit", amount: "1200.000000" },
+      ]),
+      makeIncome("2026-01", [
+        { source: "Unemployment benefit", amount: "1200.000000" },
+      ]),
+    ];
+    const spending = [
+      makeSpending("2026-03", "2000.000000"),
+      makeSpending("2026-02", "2000.000000"),
+      makeSpending("2026-01", "2000.000000"),
+    ];
+
+    renderCard(income, spending);
+
+    expect(screen.getByTestId("cash-flow-card")).toBeTruthy();
+    expect(screen.getByText("Last 3 months")).toBeTruthy();
+
+    // Legend shows all 3 series with their distinct colors and Average button selected
+    const legend = screen.getByTestId("cash-flow-legend");
+    expect(legend.textContent).toContain("Regular income");
+    expect(legend.textContent).toContain("Occasional income");
+    expect(legend.textContent).toContain("Spending");
+    expect(
+      legend.querySelector(`[data-color="${CASH_FLOW_REGULAR_INCOME_COLOR}"]`),
+    ).toBeTruthy();
+    expect(
+      legend.querySelector(
+        `[data-color="${CASH_FLOW_OCCASIONAL_INCOME_COLOR}"]`,
+      ),
+    ).toBeTruthy();
+    expect(
+      legend.querySelector(`[data-color="${CASH_FLOW_SPENDING_COLOR}"]`),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("cash-flow-bar-regular-2026-03").getAttribute("fill"),
+    ).toBe(CASH_FLOW_REGULAR_INCOME_COLOR);
+    expect(
+      screen
+        .getByTestId("cash-flow-bar-occasional-2026-03")
+        .getAttribute("fill"),
+    ).toBe(CASH_FLOW_OCCASIONAL_INCOME_COLOR);
+    expect(
+      screen.getByTestId("cash-flow-bar-spending-2026-03").getAttribute("fill"),
+    ).toBe(CASH_FLOW_SPENDING_COLOR);
+
+    const avgBtn = screen.getByTestId("cash-flow-average-button");
+    expect(avgBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // Oldest month is on the left
+    const colJan = screen.getByTestId("cash-flow-column-2026-01");
+    const colMar = screen.getByTestId("cash-flow-column-2026-03");
+    expect(
+      colJan.compareDocumentPosition(colMar) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Formatted months (never YYYY-MM)
+    const chartBars = screen.getByTestId("cash-flow-chart-bars");
+    expect(chartBars.textContent).toContain("Jan 2026");
+    expect(chartBars.textContent).toContain("Mar");
+    expect(chartBars.textContent).not.toContain("2026-01");
+
+    // No Recharts hover tooltip wrapper
+    expect(chartBars.querySelector(".recharts-tooltip-wrapper")).toBeNull();
+
+    // Opens on average: says which months, shows both all-income and regular-only differences
+    const detail = screen.getByTestId("cash-flow-detail");
+    expect(screen.getByTestId("cash-flow-detail-title").textContent).toContain(
+      "Average (3 complete months)",
+    );
+    expect(screen.getByTestId("cash-flow-average-months").textContent).toBe(
+      "Jan 2026, Feb 2026, Mar 2026",
+    );
+    expect(detail.textContent).toContain("€2,200.00");
+    expect(detail.textContent).toContain("€2,000.00");
+
+    const diff = screen.getByTestId("cash-flow-difference");
+    expect(diff.textContent).toContain("Put aside");
+    expect(diff.textContent).toContain("€200.00");
+    expect(diff.textContent).toContain("Regular income only");
+    expect(diff.textContent).toContain("From savings");
+    expect(diff.textContent).toContain("€800.00");
+
+    // Income sources listed largest first with occasional marked
+    const sources = screen.getByTestId("cash-flow-sources");
+    const rows = within(sources).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("Unemployment benefit");
+    expect(rows[0].textContent).toContain("€1,200.00");
+    expect(rows[0].textContent).not.toContain("Occasional");
+    expect(rows[1].textContent).toContain("Family gift");
+    expect(rows[1].textContent).toContain("€1,000.00");
+    expect(rows[1].textContent).toContain("Occasional");
+  });
+
+  it("supports selecting months via mouse click and keyboard (Enter and Space) with visible focus styling and shows From savings / Put aside", () => {
+    const income = [
+      makeIncome("2026-01", [
+        { source: "Dividends", amount: "150.000000" },
+        { source: "Unemployment benefit", amount: "1000.000000" },
+      ]),
+      makeIncome("2026-02", [
+        { source: "Unemployment benefit", amount: "1000.000000" },
+        { source: "Family", amount: "1500.000000", isOccasional: true },
+      ]),
+    ];
+    const spending = [
+      makeSpending("2026-01", "1800.000000"),
+      makeSpending("2026-02", "1900.000000"),
+    ];
+
+    renderCard(income, spending);
+
+    const colJan = screen.getByTestId("cash-flow-column-2026-01");
+    const colFeb = screen.getByTestId("cash-flow-column-2026-02");
+
+    // Keyboard focus is visible via focus-visible outline, not click outline
+    expect(colJan.getAttribute("tabindex")).toBe("0");
+    expect(colJan.getAttribute("role")).toBe("button");
+    expect(colJan.getAttribute("class")).toContain("focus-visible:outline-2");
+
+    // Click Jan 2026 -> From savings €650.00, sources largest first
+    fireEvent.click(colJan);
+    expect(colJan.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("cash-flow-detail-title").textContent).toBe(
+      "Jan 2026",
+    );
+    expect(screen.getByTestId("cash-flow-detail").textContent).toContain(
+      "€1,150.00",
+    );
+    expect(screen.getByTestId("cash-flow-detail").textContent).toContain(
+      "€1,800.00",
+    );
+    expect(screen.getByTestId("cash-flow-difference").textContent).toContain(
+      "From savings",
+    );
+    expect(screen.getByTestId("cash-flow-difference").textContent).toContain(
+      "€650.00",
+    );
+    const janRows = within(screen.getByTestId("cash-flow-sources")).getAllByRole(
+      "listitem",
+    );
+    expect(janRows[0].textContent).toContain("Unemployment benefit");
+    expect(janRows[1].textContent).toContain("Dividends");
+
+    // Keyboard Enter on Feb 2026 -> Put aside €600.00 (and regular only From savings €900.00)
+    fireEvent.keyDown(colFeb, { key: "Enter" });
+    expect(colFeb.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("cash-flow-detail-title").textContent).toBe(
+      "Feb 2026",
+    );
+    const febDiff = screen.getByTestId("cash-flow-difference").textContent ?? "";
+    expect(febDiff).toContain("Put aside");
+    expect(febDiff).toContain("€600.00");
+    expect(febDiff).toContain("Regular income only");
+    expect(febDiff).toContain("From savings");
+    expect(febDiff).toContain("€900.00");
+
+    // Keyboard Space back on Jan 2026
+    fireEvent.keyDown(colJan, { key: " " });
+    expect(colJan.getAttribute("aria-pressed")).toBe("true");
+
+    // Click Average button to return to average
+    fireEvent.click(screen.getByTestId("cash-flow-average-button"));
+    expect(
+      screen.getByTestId("cash-flow-average-button").getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(screen.getByTestId("cash-flow-detail-title").textContent).toContain(
+      "Average (2 complete months)",
+    );
+  });
+
+  it("marks partial months in both columns, excludes them from average, and explains missing income/spending without treating missing as zero", () => {
+    const income = [
+      makeIncome("2026-01", []), // complete €0 income
+      makeIncome("2026-02", [{ source: "Benefit", amount: "1000.000000" }]),
+      // 2026-03 missing income
+      makeIncome("2026-04", [{ source: "Benefit", amount: "900.000000" }]), // missing spending
+      makeIncome(
+        "2026-05",
+        [{ source: "Benefit", amount: "600.000000" }],
+        { isComplete: false },
+      ),
+    ];
+    const spending = [
+      makeSpending("2026-01", "1500.000000"),
+      makeSpending("2026-02", "1500.000000"),
+      makeSpending("2026-03", "1700.000000"),
+      // 2026-04 missing spending
+      makeSpending("2026-05", "800.000000", { isComplete: true }),
+    ];
+
+    renderCard(income, spending, { currentMonth: "2026-06" });
+
+    // Average includes ONLY Jan and Feb (complete & paired, including zero-income Jan)
+    expect(screen.getByTestId("cash-flow-average-months").textContent).toBe(
+      "Jan 2026, Feb 2026",
+    );
+
+    // Partial month (2026-05) is marked partial in BOTH income and spending columns
+    const colMay = screen.getByTestId("cash-flow-column-2026-05");
+    expect(colMay.getAttribute("data-partial")).toBe("true");
+    expect(screen.getByTestId("cash-flow-partial-2026-05")).toBeTruthy();
+    expect(
+      screen.getByTestId("cash-flow-bar-regular-2026-05").getAttribute("data-partial"),
+    ).toBe("true");
+    expect(
+      screen.getByTestId("cash-flow-bar-spending-2026-05").getAttribute("data-partial"),
+    ).toBe("true");
+
+    // Complete zero-income month (2026-01): shows €0.00 income and From savings €1,500.00
+    fireEvent.click(screen.getByTestId("cash-flow-column-2026-01"));
+    expect(screen.getByTestId("cash-flow-detail").textContent).toContain("€0.00");
+    expect(screen.getByTestId("cash-flow-difference").textContent).toContain(
+      "From savings",
+    );
+    expect(screen.getByTestId("cash-flow-difference").textContent).toContain(
+      "€1,500.00",
+    );
+    expect(screen.getByTestId("cash-flow-sources").textContent).toContain(
+      "No income recorded for this month.",
+    );
+
+    // Missing income month (2026-03): says income is missing, never treats as €0, no difference
+    fireEvent.click(screen.getByTestId("cash-flow-column-2026-03"));
+    expect(screen.getByTestId("cash-flow-missing-income").textContent).toContain(
+      "Income not loaded",
+    );
+    const marDiff = screen.getByTestId("cash-flow-difference").textContent ?? "";
+    expect(marDiff).not.toContain("From savings");
+    expect(marDiff).not.toContain("Put aside");
+    expect(marDiff).not.toContain("€1,700.00");
+    expect(screen.getByTestId("cash-flow-detail").textContent).not.toContain("€0.00");
+
+    // Missing spending month (2026-04): says spending is missing, no difference, still lists sources
+    fireEvent.click(screen.getByTestId("cash-flow-column-2026-04"));
+    expect(screen.getByTestId("cash-flow-missing-spending").textContent).toContain(
+      "Spending not loaded",
+    );
+    const aprDiff = screen.getByTestId("cash-flow-difference").textContent ?? "";
+    expect(aprDiff).not.toContain("From savings");
+    expect(aprDiff).not.toContain("Put aside");
+    expect(screen.getByTestId("cash-flow-sources").textContent).toContain("Benefit");
+    expect(screen.getByTestId("cash-flow-sources").textContent).toContain("€900.00");
+  });
+
+  it("shows whole-unit totals at wide width and omits overlapping chart totals at 320px with 6 months of 5-digit totals while keeping exact figures readable below", () => {
+    const income = [
+      makeIncome("2025-12", [{ source: "Benefit", amount: "12345.670000" }]),
+      makeIncome("2026-01", [{ source: "Benefit", amount: "14567.890000" }]),
+      makeIncome("2026-02", [{ source: "Benefit", amount: "18901.200000" }]),
+      makeIncome("2026-03", [{ source: "Benefit", amount: "15432.500000" }]),
+      makeIncome("2026-04", [{ source: "Benefit", amount: "21234.100000" }]),
+      makeIncome("2026-05", [
+        {
+          source: "VeryLongUnbrokenIncomeSourceNameForNarrowViewportWrappingTestWithoutSpaces",
+          amount: "16789.400000",
+        },
+      ]),
+    ];
+    const spending = [
+      makeSpending("2025-12", "19500.000000"),
+      makeSpending("2026-01", "22110.900000"),
+      makeSpending("2026-02", "18765.100000"),
+      makeSpending("2026-03", "15432.500000"),
+      makeSpending("2026-04", "24890.400000"),
+      makeSpending("2026-05", "17890.250000"),
+    ];
+
+    // At 320px viewport -> 264px chart container width
+    vi.stubGlobal("ResizeObserver", ResizeObserverMock);
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({
+        width: 264,
+        height: 212,
+        top: 0,
+        left: 0,
+        right: 264,
+        bottom: 212,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+    try {
+      const { unmount } = renderCard(income, spending);
+
+      const chartBars = screen.getByTestId("cash-flow-chart-bars");
+      // Both 5-digit totals cannot fit in a 42px month slot -> left out of chart SVG
+      expect(
+        within(chartBars).queryByTestId("cash-flow-income-total-2026-05"),
+      ).toBeNull();
+      expect(
+        within(chartBars).queryByTestId("cash-flow-spending-total-2026-05"),
+      ).toBeNull();
+
+      // Exact totals remain readable below the chart when selecting a month
+      fireEvent.click(screen.getByTestId("cash-flow-column-2026-05"));
+      expect(screen.getByTestId("cash-flow-detail").textContent).toContain(
+        "€16,789.40",
+      );
+      expect(screen.getByTestId("cash-flow-detail").textContent).toContain(
+        "€17,890.25",
+      );
+
+      // Long unbroken source name uses wrap-anywhere inside min-w-0 container so no sideways scroll
+      const longNameEl = screen.getByText(
+        "VeryLongUnbrokenIncomeSourceNameForNarrowViewportWrappingTestWithoutSpaces",
+      );
+      expect(longNameEl.className).toContain("wrap-anywhere");
+      expect(longNameEl.className).toContain("min-w-0");
+
+      unmount();
+    } finally {
+      rectSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+
+    // At wider desktop width (600px default), whole-unit totals appear above columns without overlapping
+    renderCard(income, spending);
+    const wideChart = screen.getByTestId("cash-flow-chart-bars");
+    const incTotal = within(wideChart).getByTestId(
+      "cash-flow-income-total-2026-05",
+    );
+    const spendTotal = within(wideChart).getByTestId(
+      "cash-flow-spending-total-2026-05",
+    );
+    expect(incTotal.textContent).toBe("€16,789");
+    expect(spendTotal.textContent).toBe("€17,890");
+    const pairDist =
+      Number(spendTotal.getAttribute("x")) - Number(incTotal.getAttribute("x"));
+    const fontSize = Number(incTotal.getAttribute("font-size"));
+    expect(4.22 * fontSize).toBeLessThan(pairDist - 2);
+  });
+
+  it("hides every amount in text, aria-labels, table, and raw markup when hide values is enabled", () => {
+    window.localStorage.setItem("ui.hide_values", "true");
+
+    const income = [
+      makeIncome("2026-01", [
+        { source: "Unemployment benefit", amount: "1234.560000" },
+        { source: "Family gift", amount: "2345.670000", isOccasional: true },
+      ]),
+      makeIncome("2026-02", [
+        { source: "Unemployment benefit", amount: "1234.560000" },
+      ]),
+    ];
+    const spending = [
+      makeSpending("2026-01", "2111.110000"),
+      makeSpending("2026-02", "2222.220000"),
+    ];
+
+    const { container } = renderCard(income, spending);
+
+    const checkNoLeaks = (html: string) => {
+      for (const forbidden of [
+        "1234.56",
+        "1,234.56",
+        "1,235",
+        "1235",
+        "2345.67",
+        "2,345.67",
+        "2,346",
+        "2346",
+        "3580.23",
+        "3,580.23",
+        "3,580",
+        "3580",
+        "2111.11",
+        "2,111.11",
+        "2,111",
+        "2111",
+        "2222.22",
+        "2,222.22",
+        "2,222",
+        "2222",
+        "1469.12",
+        "1,469.12",
+        "987.66",
+        "240.73",
+        "932.10",
+        "1,172.84",
+        "2,407.40",
+        "2,166.67",
+      ]) {
+        expect(html).not.toContain(forbidden);
+      }
+    };
+
+    // Average view
+    checkNoLeaks(container.innerHTML);
+    expect(container.textContent).toContain("€••••");
+    expect(
+      screen.getByTestId("cash-flow-chart-bars").getAttribute("data-hidden"),
+    ).toBe("true");
+
+    const colJan = screen.getByTestId("cash-flow-column-2026-01");
+    expect(colJan.getAttribute("aria-label")).toContain("Jan 2026");
+    expect(colJan.getAttribute("aria-label")).toContain("€••••");
+
+    // Selected month view
+    fireEvent.click(colJan);
+    checkNoLeaks(container.innerHTML);
+  });
+
+  it("handles mixed currencies per currency without comparing or computing cross-currency differences", () => {
+    const income = [
+      makeIncome("2026-01", [{ source: "Dividends", amount: "1000.000000" }], {
+        currency: "USD",
+      }),
+      makeIncome("2026-02", [{ source: "Consulting", amount: "900.000000" }], {
+        currency: "CHF",
+      }),
+    ];
+    const spending = [
+      makeSpending("2026-01", "800.000000", { currency: "EUR" }),
+      makeSpending("2026-02", "1100.000000", { currency: "CHF" }),
+    ];
+
+    renderCard(income, spending);
+
+    expect(screen.getByText(/scaled per currency/i)).toBeTruthy();
+    expect(screen.queryByTestId("cash-flow-average-button")).toBeNull();
+
+    // 2026-02 (same currency CHF): shows CHF difference
+    fireEvent.click(screen.getByTestId("cash-flow-column-2026-02"));
+    expect(screen.getByTestId("cash-flow-difference").textContent).toContain(
+      "From savings",
+    );
+    expect(screen.getByTestId("cash-flow-difference").textContent).toContain(
+      "200.00 CHF",
+    );
+
+    // 2026-01 (USD income vs EUR spending): shows both currencies, NO difference
+    fireEvent.click(screen.getByTestId("cash-flow-column-2026-01"));
+    const detailText = screen.getByTestId("cash-flow-detail").textContent ?? "";
+    expect(detailText).toContain("$1,000.00");
+    expect(detailText).toContain("€800.00");
+    const diffText =
+      screen.getByTestId("cash-flow-difference").textContent ?? "";
+    expect(diffText).toContain("different currencies");
+    expect(diffText).not.toContain("From savings");
+    expect(diffText).not.toContain("Put aside");
+  });
+
+  it("explains missing income in one line with IncomeEmptyCard", () => {
+    render(<IncomeEmptyCard />);
+    const card = screen.getByTestId("cash-flow-empty-income");
+    expect(card.textContent).toContain("Income vs spending");
+    expect(card.textContent).toContain("No monthly income recorded yet.");
+  });
+});
