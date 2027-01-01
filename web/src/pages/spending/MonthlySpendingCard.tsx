@@ -1,4 +1,3 @@
-import { gql } from "@apollo/client/core";
 import { useQuery } from "@apollo/client/react";
 import { useMemo } from "react";
 
@@ -11,22 +10,10 @@ import { SPENDING_CATEGORY_COLORS } from "@/lib/colors";
 import { MoneyText } from "@/lib/money";
 import { useUiState } from "@/lib/ui-state";
 
-const MAX_MONTHS = 6;
-
-const MONTHLY_SPENDING_QUERY = gql`
-  query MonthlySpending($limit: Int) {
-    monthlySpending(limit: $limit) {
-      month
-      currency
-      isComplete
-      total
-      categories {
-        category
-        amount
-      }
-    }
-  }
-`;
+import {
+  MONTHLY_SPENDING_MAX_MONTHS,
+  MONTHLY_SPENDING_QUERY,
+} from "./spending-queries";
 
 function getCurrentCalendarMonth(now: Date = new Date()): string {
   const year = now.getFullYear();
@@ -78,19 +65,29 @@ function buildCategoryColorIndex(
   return { colorByKey, legendEntries };
 }
 
-export function MonthlySpendingCard() {
+export function MonthlySpendingCard({
+  months: providedMonths,
+}: {
+  months?: MonthlySpendingQuery["monthlySpending"] | null;
+} = {}) {
   const { hideValues } = useUiState();
+  const isControlled = providedMonths !== undefined;
   const { data, loading, error } = useQuery<
     MonthlySpendingQuery,
     MonthlySpendingQueryVariables
   >(MONTHLY_SPENDING_QUERY, {
-    variables: { limit: MAX_MONTHS },
+    variables: { limit: MONTHLY_SPENDING_MAX_MONTHS },
     fetchPolicy: "cache-and-network",
+    skip: isControlled,
   });
 
   const months = useMemo(
-    () => (data?.monthlySpending ?? []).slice(0, MAX_MONTHS),
-    [data],
+    () =>
+      (isControlled
+        ? (providedMonths ?? [])
+        : (data?.monthlySpending ?? [])
+      ).slice(0, MONTHLY_SPENDING_MAX_MONTHS),
+    [isControlled, providedMonths, data],
   );
 
   const { colorByKey, legendEntries } = useMemo(
@@ -113,7 +110,10 @@ export function MonthlySpendingCard() {
     return map;
   }, [months]);
 
-  if ((loading && !data) || (error && !data) || months.length === 0) {
+  if (
+    (!isControlled && ((loading && !data) || (error && !data))) ||
+    months.length === 0
+  ) {
     return null;
   }
 
