@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -14,6 +15,7 @@ import { ApolloProvider } from "@apollo/client/react";
 
 import {
   getApiBaseUrl,
+  getConfigApiUrl,
   getVersionApiUrl,
 } from "@/lib/env";
 import { UiStateProvider } from "@/lib/ui-state-provider";
@@ -82,6 +84,15 @@ function mockGqlAndHealth(
     if (url === getVersionApiUrl()) {
       return Promise.resolve(
         new Response(JSON.stringify({ version: "test-sha" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+
+    if (url === getConfigApiUrl()) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ markdown: "# Example config" }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         }),
@@ -487,17 +498,25 @@ describe("App shell", () => {
     expect(screen.queryByText("€153.70")).toBeNull();
   });
 
-  it("renders a wrapping primary navigation with Spending and no sideways scrolling", () => {
+  it("keeps the header on a single row with inline primary navigation when all entries fit", () => {
     vi.mocked(fetch).mockImplementation(() => new Promise(() => {}));
 
     renderApp(["/accounts"]);
 
     const nav = screen.getByRole("navigation", { name: "Primary" });
+    const headerRow = nav.parentElement;
+    expect(headerRow).toBeTruthy();
+    expect(headerRow!.className).not.toContain("flex-col");
+    expect(headerRow!.firstElementChild).toBe(nav);
+    expect(nav.className).not.toContain("order-2");
     expect(nav.className).not.toContain("overflow-x-auto");
     expect(nav.className).not.toContain("scrollbar-hide");
+    expect(within(nav).queryByRole("button")).toBeNull();
 
-    const navList = nav.firstElementChild;
-    expect(navList?.className).toContain("flex-wrap");
+    const navLinks = within(nav).getAllByRole("link");
+    expect(navLinks).toHaveLength(5);
+    expect(navLinks[0].parentElement?.className).not.toContain("flex-wrap");
+    expect(navLinks[0].parentElement?.className).toContain("flex-nowrap");
 
     for (const label of [
       "Portfolio",
@@ -510,6 +529,175 @@ describe("App shell", () => {
       expect(link.className).not.toContain("truncate");
       expect(link.className).not.toContain("hidden");
     }
+  });
+
+  it("uses a single-row menu button when navigation does not fit, including with todos count and unavailable backend", async () => {
+    let availableWidth = 124;
+    const requiredWidth = 340;
+    const observers: Array<{
+      callback: ResizeObserverCallback;
+      targets: Set<Element>;
+    }> = [];
+
+    class DynamicResizeObserver {
+      private record: {
+        callback: ResizeObserverCallback;
+        targets: Set<Element>;
+      };
+
+      constructor(callback: ResizeObserverCallback) {
+        this.record = { callback, targets: new Set() };
+        observers.push(this.record);
+      }
+
+      observe(target: Element) {
+        this.record.targets.add(target);
+      }
+
+      unobserve(target: Element) {
+        this.record.targets.delete(target);
+      }
+
+      disconnect() {
+        this.record.targets.clear();
+      }
+    }
+
+    vi.stubGlobal("ResizeObserver", DynamicResizeObserver);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        let width = 0;
+        if (this.tagName === "NAV") {
+          width = availableWidth;
+        } else if (this.dataset.testid === "primary-nav-measure") {
+          width = requiredWidth;
+        }
+        return {
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          bottom: 40,
+          right: width,
+          width,
+          height: 40,
+          toJSON: () => ({}),
+        };
+      },
+    );
+
+    mockGqlAndHealth(503, (query) => {
+      if (query.includes("todos {")) {
+        return gqlResponse({
+          todos: [
+            {
+              id: 1,
+              title: "Review sample allocation",
+              completed: false,
+              createdAt: "2026-01-01T00:00:00Z",
+              updatedAt: "2026-01-01T00:00:00Z",
+            },
+            {
+              id: 2,
+              title: "Check example transfer",
+              completed: false,
+              createdAt: "2026-01-02T00:00:00Z",
+              updatedAt: "2026-01-02T00:00:00Z",
+            },
+          ],
+        });
+      }
+      return null;
+    });
+
+    renderApp(["/accounts/7"]);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const headerRow = nav.parentElement!;
+    expect(headerRow.className).not.toContain("flex-col");
+    expect(headerRow.firstElementChild).toBe(nav);
+
+    const menuButton = within(nav).getByRole("button", {
+      name: "Navigation menu",
+    });
+    expect(menuButton.getAttribute("aria-expanded")).toBe("false");
+    expect(within(nav).getByText("Accounts")).toBeTruthy();
+    expect(within(nav).queryAllByRole("link")).toHaveLength(0);
+
+    // Right controls keep working alongside the menu button, including badge + unavailable URL
+    expect(await screen.findByTitle("Backend: unavailable")).toBeTruthy();
+    const apiUrlText = screen.getByText(getApiBaseUrl());
+    expect(apiUrlText.className).toContain("truncate");
+    const todosLink = await screen.findByRole("link", { name: /Todos/ });
+    expect(within(todosLink).getByText("2")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Hide financial values" }),
+    ).toBeTruthy();
+
+    // Open menu, check current page mark, navigate to Spending
+    fireEvent.click(menuButton);
+    expect(menuButton.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      within(nav)
+        .getByRole("link", { name: "Accounts" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
+
+    fireEvent.click(within(nav).getByRole("link", { name: "Spending" }));
+
+    expect(await screen.findByTestId("spending-empty-state")).toBeTruthy();
+    expect(menuButton.getAttribute("aria-expanded")).toBe("false");
+    expect(within(nav).getByText("Spending")).toBeTruthy();
+    expect(within(nav).queryAllByRole("link")).toHaveLength(0);
+
+    // Escape closes the menu and restores focus to the button
+    fireEvent.click(menuButton);
+    const activityLink = within(nav).getByRole("link", { name: "Activity" });
+    activityLink.focus();
+    fireEvent.keyDown(activityLink, { key: "Escape" });
+    expect(menuButton.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(menuButton);
+
+    // On non-main pages (Todos, Settings), button alone is shown without a main entry label
+    fireEvent.click(todosLink);
+    expect(within(nav).getByRole("button", { name: "Navigation menu" })).toBeTruthy();
+    for (const label of [
+      "Portfolio",
+      "Spending",
+      "Activity",
+      "Assets",
+      "Accounts",
+    ]) {
+      expect(within(nav).queryByText(label)).toBeNull();
+    }
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    expect(within(nav).getByRole("button", { name: "Navigation menu" })).toBeTruthy();
+    for (const label of [
+      "Portfolio",
+      "Spending",
+      "Activity",
+      "Assets",
+      "Accounts",
+    ]) {
+      expect(within(nav).queryByText(label)).toBeNull();
+    }
+
+    // When space becomes wide enough again, inline entries return without the menu button
+    availableWidth = 500;
+    act(() => {
+      for (const observer of observers) {
+        if (observer.targets.size === 0) continue;
+        const entries = Array.from(observer.targets).map(
+          (target) => ({ target }) as ResizeObserverEntry,
+        );
+        observer.callback(entries, {} as ResizeObserver);
+      }
+    });
+
+    expect(within(nav).queryByRole("button")).toBeNull();
+    expect(within(nav).getAllByRole("link")).toHaveLength(5);
   });
 
   it("navigates to Spending from the main navigation and supports opening /spending directly", async () => {
