@@ -3,6 +3,7 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  DefaultZIndexes,
   ReferenceLine,
   ResponsiveContainer,
   XAxis,
@@ -417,6 +418,10 @@ export function SpendingTrendCard({
           }
           fontSize={labelFontSize}
           fontWeight={isSelected ? 600 : 500}
+          paintOrder="stroke fill"
+          stroke="var(--background)"
+          strokeLinejoin="round"
+          strokeWidth={4}
           textAnchor="middle"
           x={centerX}
           y={Math.max(11, barTopY - (shouldSplit ? 16 : 6))}
@@ -687,6 +692,7 @@ export function SpendingTrendCard({
                 maxBarSize={64}
                 shape={renderRemainingSpacer}
                 stackId="spending"
+                zIndex={DefaultZIndexes.label}
               />
               {averageLine ? (
                 <ReferenceLine
