@@ -4,6 +4,7 @@ import { useUiState } from "@/lib/ui-state";
 
 import { TopMoversCard } from "@/pages/assets/TopMoversCard";
 import { AllocationCard } from "./AllocationCard";
+import { CashRunwayCard } from "./CashRunwayCard";
 import { MonthlySpendingCard } from "./MonthlySpendingCard";
 import { PortfolioAccountBreakdown } from "./PortfolioAccountBreakdown";
 import { PortfolioEmptyState } from "./PortfolioEmptyState";
@@ -28,6 +29,7 @@ export function PortfolioReadyState({ summary, assetTypeById }: { summary: Portf
   if (!hasCashData) {
     return (
       <div className="flex flex-col gap-4">
+        <CashRunwayCard />
         <PortfolioEmptyState />
         <MonthlySpendingCard />
       </div>
@@ -37,6 +39,7 @@ export function PortfolioReadyState({ summary, assetTypeById }: { summary: Portf
   return (
     <div className="flex flex-col gap-8">
       <PortfolioSummarySection summary={summary} hideValues={hideValues} />
+      <CashRunwayCard />
       <TopMoversCard />
       <PortfolioHistoryCard
         baseValue={baseValue}

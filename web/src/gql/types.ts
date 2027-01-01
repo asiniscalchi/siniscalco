@@ -36,6 +36,14 @@ export type CashMovementInput = {
   notes?: string | null | undefined;
 };
 
+export type CashRunwayStatus =
+  | 'CASH_CONVERSION_UNAVAILABLE'
+  | 'NON_POSITIVE_SPENDING'
+  | 'NO_SPENDING_DATA'
+  | 'NO_USABLE_MONTHS'
+  | 'OK'
+  | 'SPENDING_CONVERSION_UNAVAILABLE';
+
 export type RefreshAvailability =
   | 'AVAILABLE'
   | 'UNAVAILABLE';
@@ -232,6 +240,11 @@ export type AssetsQueryVariables = Exact<{ [key: string]: never; }>;
 
 
 export type AssetsQuery = { assets: Array<{ id: number, symbol: string, name: string, assetType: AssetType, quoteSymbol: string | null, isin: string | null, quoteSourceSymbol: string | null, quoteSourceProvider: string | null, quoteSourceLastSuccessAt: string | null, currentPrice: string | null, currentPriceCurrency: string | null, currentPriceAsOf: string | null, totalQuantity: string | null, avgCostBasis: string | null, avgCostBasisCurrency: string | null, previousClose: string | null, previousCloseCurrency: string | null, convertedTotalValue: string | null, convertedTotalValueCurrency: string | null, convertedTotalCostBasis: string | null, convertedTotalCostBasisCurrency: string | null }> };
+
+export type CashRunwayQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type CashRunwayQuery = { cashRunway: { status: CashRunwayStatus, displayCurrency: string, cashAmount: string | null, monthsUsed: Array<string>, isStale: boolean, allSpending: { averageMonthlySpending: string, runwayMonths: number, runwayYears: number, runwayRemainingMonths: number, exactMonths: string } | null, withoutExceptional: { averageMonthlySpending: string, runwayMonths: number, runwayYears: number, runwayRemainingMonths: number, exactMonths: string } | null } };
 
 export type FxRatesQueryVariables = Exact<{ [key: string]: never; }>;
 
