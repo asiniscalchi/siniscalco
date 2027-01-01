@@ -64,10 +64,11 @@ sqlite3 "$DB_PATH" "VACUUM;"
 in the `backend_data` volume, and the container image does not include `sqlite3`.
 This step is optional and is never run automatically.
 
-## Monthly spending (MCP)
+## Monthly spending and income (MCP)
 
-The MCP server (`/mcp`) accepts informational monthly spending totals grouped by
-free-text macro category (never individual bank movements or merchants):
+The MCP server (`/mcp`) accepts informational monthly totals (never individual
+bank movements, merchants, or payers), displayed on the **Cash flow** page
+(`/cash-flow`, with `/spending` kept as an alias):
 
 - `set_monthly_spending`: atomically sets or replaces one month (`YYYY-MM`) with
   a currency (`EUR`, `USD`, `GBP`, or `CHF`), coverage flag (`is_complete`), and
@@ -76,12 +77,21 @@ free-text macro category (never individual bank movements or merchants):
   and defaults to `false`).
 - `list_monthly_spending` and the `portfolio://spending` JSON resource: read back
   stored months with categories, exceptional flags, totals, and coverage.
+- `set_monthly_income`: atomically sets or replaces one month (`YYYY-MM`) with a
+  currency (`EUR`, `USD`, `GBP`, or `CHF`), coverage flag (`is_complete`), and a
+  list of `{ source, amount, is_occasional? }` exact decimal strings
+  (`is_occasional` is optional and defaults to `false` for regular income; an
+  empty `sources` list saves a month with zero income, distinct from a month
+  that has not been loaded).
+- `list_monthly_income` and the `portfolio://income` JSON resource: read back
+  stored months with sources, occasional flags, totals, and coverage.
 - `get_cash_runway` and the `portfolio://cash-runway` JSON resource: return how
   long total cash across all accounts lasts at the average of the last 3 complete
   past calendar months, both including all spending and excluding exceptional
-  categories, with exact decimals.
+  categories, with exact decimals. Income does not enter the cash runway.
 
-Stored spending is informational only and never modifies accounts, cash balances,
+Stored spending and income are independent and informational only: saving one
+never changes the other, and neither modifies accounts, cash balances,
 transactions, portfolio value, gains, or history snapshots.
 
 ## Frontend backend URL
