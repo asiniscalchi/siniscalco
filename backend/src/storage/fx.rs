@@ -1,6 +1,7 @@
 use rust_decimal::Decimal;
 use sqlx::{Row, SqlitePool};
 
+use super::write::{History, Write};
 use crate::fx_refresh::PRODUCT_BASE_CURRENCY;
 use crate::storage::records::*;
 use crate::storage::{Currency, FxRate, StorageError};
@@ -18,14 +19,14 @@ pub async fn replace_fx_rates(
     inputs: Vec<UpsertFxRateInput>,
     updated_at: &str,
 ) -> Result<(), StorageError> {
-    let mut transaction = pool.begin().await?;
+    let mut transaction = Write::begin(pool).await?;
 
     for input in inputs {
         validate_fx_pair(input.from_currency, input.to_currency)?;
-        upsert_fx_rate_in_transaction(&mut transaction, input, updated_at).await?;
+        upsert_fx_rate_in_transaction(transaction.connection(), input, updated_at).await?;
     }
 
-    transaction.commit().await?;
+    transaction.commit(History::Unchanged).await?;
     Ok(())
 }
 
@@ -35,14 +36,14 @@ async fn upsert_fx_rate_at(
     updated_at: &str,
 ) -> Result<UpsertOutcome, StorageError> {
     validate_fx_pair(input.from_currency, input.to_currency)?;
-    let mut transaction = pool.begin().await?;
+    let mut transaction = Write::begin(pool).await?;
 
     let existed = sqlx::query_scalar::<_, i64>(
         "SELECT EXISTS(SELECT 1 FROM fx_rates WHERE from_currency = ? AND to_currency = ?)",
     )
     .bind(input.from_currency.as_str())
     .bind(input.to_currency.as_str())
-    .fetch_one(&mut *transaction)
+    .fetch_one(transaction.connection())
     .await?
         != 0;
 
@@ -59,12 +60,12 @@ async fn upsert_fx_rate_at(
     .bind(input.to_currency.as_str())
     .bind(input.rate.as_scaled_i64())
     .bind(updated_at)
-    .execute(&mut *transaction)
+    .execute(transaction.connection())
     .await?;
 
-    insert_fx_rate_history_if_changed(&mut transaction, &input, updated_at).await?;
+    insert_fx_rate_history_if_changed(transaction.connection(), &input, updated_at).await?;
 
-    transaction.commit().await?;
+    transaction.commit(History::Unchanged).await?;
 
     if existed {
         Ok(UpsertOutcome::Updated)
@@ -74,7 +75,7 @@ async fn upsert_fx_rate_at(
 }
 
 async fn upsert_fx_rate_in_transaction(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    connection: &mut sqlx::SqliteConnection,
     input: UpsertFxRateInput,
     updated_at: &str,
 ) -> Result<(), StorageError> {
@@ -91,16 +92,16 @@ async fn upsert_fx_rate_in_transaction(
     .bind(input.to_currency.as_str())
     .bind(input.rate.as_scaled_i64())
     .bind(updated_at)
-    .execute(&mut **transaction)
+    .execute(&mut *connection)
     .await?;
 
-    insert_fx_rate_history_if_changed(transaction, &input, updated_at).await
+    insert_fx_rate_history_if_changed(connection, &input, updated_at).await
 }
 
 /// Skips a rate equal to the record of the pair that precedes it, if both have the same UTC day.
 /// Lookups work by day, so every day needs a record. Keep the rule in sync with migration 0009.
 async fn insert_fx_rate_history_if_changed(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    connection: &mut sqlx::SqliteConnection,
     input: &UpsertFxRateInput,
     recorded_at: &str,
 ) -> Result<(), StorageError> {
@@ -125,7 +126,7 @@ async fn insert_fx_rate_history_if_changed(
     .bind(input.to_currency.as_str())
     .bind(input.rate.as_scaled_i64())
     .bind(recorded_at)
-    .execute(&mut **transaction)
+    .execute(&mut *connection)
     .await?;
 
     Ok(())

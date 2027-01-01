@@ -1,3 +1,4 @@
+use super::write::{History, Write};
 use crate::storage::records::*;
 use crate::storage::{AccountId, AccountName, AccountType, Currency, StorageError};
 use sqlx::{Row, SqlitePool, sqlite::SqliteConnection};
@@ -6,18 +7,18 @@ pub async fn create_account(
     pool: &SqlitePool,
     input: CreateAccountInput,
 ) -> Result<AccountId, StorageError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = Write::begin(pool).await?;
 
     let result =
         sqlx::query("INSERT INTO accounts (name, account_type, base_currency) VALUES (?, ?, ?)")
             .bind(input.name.as_str())
             .bind(input.account_type.as_str())
             .bind(input.base_currency.as_str())
-            .execute(&mut *tx)
+            .execute(tx.connection())
             .await?;
 
     let id = AccountId::try_from(result.last_insert_rowid())?;
-    tx.commit().await?;
+    tx.commit(History::Unchanged).await?;
     Ok(id)
 }
 
@@ -82,9 +83,9 @@ pub async fn update_account(
     account_id: AccountId,
     input: CreateAccountInput,
 ) -> Result<AccountRecord, StorageError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = Write::begin(pool).await?;
 
-    let existing_account = get_account_on_connection(&mut tx, account_id).await?;
+    let existing_account = get_account_on_connection(tx.connection(), account_id).await?;
 
     if input.base_currency != existing_account.base_currency {
         return Err(StorageError::Validation(
@@ -102,25 +103,25 @@ pub async fn update_account(
     .bind(input.name.as_str())
     .bind(input.account_type.as_str())
     .bind(account_id.as_i64())
-    .execute(&mut *tx)
+    .execute(tx.connection())
     .await?;
 
     if result.rows_affected() == 0 {
         return Err(StorageError::Database(sqlx::Error::RowNotFound));
     }
 
-    let record = get_account_on_connection(&mut tx, account_id).await?;
-    tx.commit().await?;
+    let record = get_account_on_connection(tx.connection(), account_id).await?;
+    tx.commit(History::Unchanged).await?;
     Ok(record)
 }
 
 pub async fn delete_account(pool: &SqlitePool, account_id: AccountId) -> Result<(), StorageError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = Write::begin(pool).await?;
 
     let has_entries =
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM cash_entries WHERE account_id = ?")
             .bind(account_id.as_i64())
-            .fetch_one(&mut *tx)
+            .fetch_one(tx.connection())
             .await?;
 
     if has_entries > 0 {
@@ -133,7 +134,7 @@ pub async fn delete_account(pool: &SqlitePool, account_id: AccountId) -> Result<
         "SELECT COUNT(*) FROM asset_transactions WHERE account_id = ?",
     )
     .bind(account_id.as_i64())
-    .fetch_one(&mut *tx)
+    .fetch_one(tx.connection())
     .await?;
 
     if has_transactions > 0 {
@@ -147,7 +148,7 @@ pub async fn delete_account(pool: &SqlitePool, account_id: AccountId) -> Result<
     )
     .bind(account_id.as_i64())
     .bind(account_id.as_i64())
-    .fetch_one(&mut *tx)
+    .fetch_one(tx.connection())
     .await?;
 
     if has_transfers > 0 {
@@ -158,13 +159,13 @@ pub async fn delete_account(pool: &SqlitePool, account_id: AccountId) -> Result<
 
     let result = sqlx::query("DELETE FROM accounts WHERE id = ?")
         .bind(account_id.as_i64())
-        .execute(&mut *tx)
+        .execute(tx.connection())
         .await?;
 
     if result.rows_affected() == 0 {
         return Err(StorageError::Database(sqlx::Error::RowNotFound));
     }
 
-    tx.commit().await?;
+    tx.commit(History::Unchanged).await?;
     Ok(())
 }

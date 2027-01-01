@@ -3,13 +3,13 @@ use std::collections::BTreeMap;
 use rust_decimal::Decimal;
 use sqlx::{Row, SqlitePool, sqlite::SqliteConnection};
 
+use super::write::{History, Write};
 use crate::storage::records::*;
 use crate::storage::{
     AccountId, AssetId, AssetPosition, AssetQuantity, AssetTransactionType, AssetUnitPrice,
     Currency, FxRate, StorageError, TradeDate, current_utc_timestamp,
 };
 
-use super::portfolio_snapshots::recalculate_snapshots_from_date;
 use super::transaction_cash::{
     CashImpactContext, apply_cash_impact, apply_cash_impact_at_rate, reverse_cash_impact,
 };
@@ -18,11 +18,11 @@ pub async fn create_asset_transaction(
     pool: &SqlitePool,
     input: CreateAssetTransactionInput,
 ) -> Result<AssetTransactionRecord, StorageError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = Write::begin(pool).await?;
 
     if input.transaction_type == AssetTransactionType::Sell {
         let current_quantity =
-            load_current_quantity(&mut tx, input.account_id, input.asset_id).await?;
+            load_current_quantity(tx.connection(), input.account_id, input.asset_id).await?;
 
         if current_quantity < input.quantity.as_decimal() {
             return Err(StorageError::Validation(
@@ -33,7 +33,7 @@ pub async fn create_asset_transaction(
 
     if input.transaction_type == AssetTransactionType::Opening {
         let current_quantity =
-            load_current_quantity(&mut tx, input.account_id, input.asset_id).await?;
+            load_current_quantity(tx.connection(), input.account_id, input.asset_id).await?;
 
         if current_quantity > rust_decimal::Decimal::ZERO {
             return Err(StorageError::Validation(
@@ -48,7 +48,7 @@ pub async fn create_asset_transaction(
     // rate below when applying their cash impact.
     let initial_rate = FxRate::from_scaled_i64(1_000_000).unwrap();
     let initial_rate = if input.transaction_type == AssetTransactionType::Opening {
-        resolve_opening_fx_rate(&mut tx, &input, None).await?
+        resolve_opening_fx_rate(tx.connection(), &input, None).await?
     } else {
         initial_rate
     };
@@ -81,7 +81,7 @@ pub async fn create_asset_transaction(
     .bind(input.notes.as_deref())
     .bind(&timestamp)
     .bind(&timestamp)
-    .execute(&mut *tx)
+    .execute(tx.connection())
     .await?;
 
     let transaction_id = result.last_insert_rowid();
@@ -89,7 +89,7 @@ pub async fn create_asset_transaction(
     // Opening positions do not affect cash; their rate is already resolved.
     if input.transaction_type.has_cash_impact() {
         let fx_rate = apply_cash_impact(
-            &mut tx,
+            tx.connection(),
             &CashImpactContext {
                 account_id: input.account_id,
                 transaction_type: input.transaction_type,
@@ -105,7 +105,7 @@ pub async fn create_asset_transaction(
         sqlx::query("UPDATE asset_transactions SET fx_rate = ? WHERE id = ?")
             .bind(fx_rate.as_scaled_i64())
             .bind(transaction_id)
-            .execute(&mut *tx)
+            .execute(tx.connection())
             .await?;
     }
     let row = sqlx::query(
@@ -117,19 +117,11 @@ pub async fn create_asset_transaction(
         "#,
     )
     .bind(transaction_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(tx.connection())
     .await?;
 
     let record = map_transaction_row(row)?;
-    let trade_date = input.trade_date.as_str().to_owned();
-    tx.commit().await?;
-
-    if let Err(error) =
-        recalculate_snapshots_from_date(pool, &trade_date, crate::fx_refresh::PRODUCT_BASE_CURRENCY)
-            .await
-    {
-        tracing::warn!(error = %error, "snapshot recalculation failed after transaction create");
-    }
+    tx.commit(History::From(input.trade_date.as_str())).await?;
 
     Ok(record)
 }
@@ -184,13 +176,15 @@ pub async fn update_asset_transaction(
     transaction_id: i64,
     input: CreateAssetTransactionInput,
 ) -> Result<AssetTransactionRecord, StorageError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = Write::begin(pool).await?;
 
-    let existing_transaction = get_asset_transaction(&mut tx, transaction_id).await?;
-    validate_position_change_for_transaction_update(&mut tx, &existing_transaction, &input).await?;
+    let existing_transaction = get_asset_transaction(tx.connection(), transaction_id).await?;
+    validate_position_change_for_transaction_update(tx.connection(), &existing_transaction, &input)
+        .await?;
     let existing_base_currency =
-        load_account_base_currency(&mut tx, existing_transaction.account_id).await?;
-    let updated_base_currency = load_account_base_currency(&mut tx, input.account_id).await?;
+        load_account_base_currency(tx.connection(), existing_transaction.account_id).await?;
+    let updated_base_currency =
+        load_account_base_currency(tx.connection(), input.account_id).await?;
 
     let updated_at = current_utc_timestamp()?;
 
@@ -198,7 +192,7 @@ pub async fn update_asset_transaction(
     // Opening positions have no cash impact so nothing to reverse.
     if existing_transaction.transaction_type.has_cash_impact() {
         reverse_cash_impact(
-            &mut tx,
+            tx.connection(),
             &CashImpactContext {
                 account_id: existing_transaction.account_id,
                 transaction_type: existing_transaction.transaction_type,
@@ -226,7 +220,7 @@ pub async fn update_asset_transaction(
             && existing_base_currency == updated_base_currency
             && existing_transaction.transaction_type == AssetTransactionType::Opening)
             .then_some(existing_transaction.fx_rate);
-        resolve_opening_fx_rate(&mut tx, &input, existing_rate).await?
+        resolve_opening_fx_rate(tx.connection(), &input, existing_rate).await?
     } else {
         let can_reuse_locked_rate = input.currency_code == existing_transaction.currency_code
             && existing_base_currency == updated_base_currency
@@ -234,7 +228,7 @@ pub async fn update_asset_transaction(
 
         if can_reuse_locked_rate {
             apply_cash_impact_at_rate(
-                &mut tx,
+                tx.connection(),
                 &CashImpactContext {
                     account_id: input.account_id,
                     transaction_type: input.transaction_type,
@@ -249,7 +243,7 @@ pub async fn update_asset_transaction(
             existing_transaction.fx_rate
         } else {
             apply_cash_impact(
-                &mut tx,
+                tx.connection(),
                 &CashImpactContext {
                     account_id: input.account_id,
                     transaction_type: input.transaction_type,
@@ -291,30 +285,21 @@ pub async fn update_asset_transaction(
     .bind(input.notes.as_deref())
     .bind(&updated_at)
     .bind(transaction_id)
-    .execute(&mut *tx)
+    .execute(tx.connection())
     .await?;
 
     if result.rows_affected() == 0 {
         return Err(StorageError::Database(sqlx::Error::RowNotFound));
     }
 
-    let transaction = get_asset_transaction(&mut tx, transaction_id).await?;
-    tx.commit().await?;
-
-    // Recalculate snapshots from the earliest affected date.
-    let earliest_date = std::cmp::min(
-        existing_transaction.trade_date.as_str().to_owned(),
-        input.trade_date.as_str().to_owned(),
-    );
-    if let Err(error) = recalculate_snapshots_from_date(
-        pool,
-        &earliest_date,
-        crate::fx_refresh::PRODUCT_BASE_CURRENCY,
-    )
-    .await
-    {
-        tracing::warn!(error = %error, "snapshot recalculation failed after transaction update");
-    }
+    let transaction = get_asset_transaction(tx.connection(), transaction_id).await?;
+    tx.commit(History::From(
+        existing_transaction
+            .trade_date
+            .as_str()
+            .min(input.trade_date.as_str()),
+    ))
+    .await?;
 
     Ok(transaction)
 }
@@ -323,10 +308,10 @@ pub async fn delete_asset_transaction(
     pool: &SqlitePool,
     transaction_id: i64,
 ) -> Result<(), StorageError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = Write::begin(pool).await?;
 
-    let existing_transaction = get_asset_transaction(&mut tx, transaction_id).await?;
-    validate_position_change_for_transaction_delete(&mut tx, &existing_transaction).await?;
+    let existing_transaction = get_asset_transaction(tx.connection(), transaction_id).await?;
+    validate_position_change_for_transaction_delete(tx.connection(), &existing_transaction).await?;
 
     let updated_at = current_utc_timestamp()?;
 
@@ -334,7 +319,7 @@ pub async fn delete_asset_transaction(
     // Opening positions have no cash impact so nothing to reverse.
     if existing_transaction.transaction_type.has_cash_impact() {
         reverse_cash_impact(
-            &mut tx,
+            tx.connection(),
             &CashImpactContext {
                 account_id: existing_transaction.account_id,
                 transaction_type: existing_transaction.transaction_type,
@@ -350,22 +335,15 @@ pub async fn delete_asset_transaction(
 
     let result = sqlx::query("DELETE FROM asset_transactions WHERE id = ?")
         .bind(transaction_id)
-        .execute(&mut *tx)
+        .execute(tx.connection())
         .await?;
 
     if result.rows_affected() == 0 {
         return Err(StorageError::Database(sqlx::Error::RowNotFound));
     }
 
-    let trade_date = existing_transaction.trade_date.as_str().to_owned();
-    tx.commit().await?;
-
-    if let Err(error) =
-        recalculate_snapshots_from_date(pool, &trade_date, crate::fx_refresh::PRODUCT_BASE_CURRENCY)
-            .await
-    {
-        tracing::warn!(error = %error, "snapshot recalculation failed after transaction delete");
-    }
+    tx.commit(History::From(existing_transaction.trade_date.as_str()))
+        .await?;
 
     Ok(())
 }

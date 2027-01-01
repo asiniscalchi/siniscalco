@@ -1,6 +1,7 @@
 use rust_decimal::Decimal;
 use sqlx::{Row, SqlitePool, sqlite::SqliteConnection};
 
+use super::write::{History, Write};
 use crate::format_decimal_amount;
 use crate::storage::records::*;
 use crate::storage::{AccountId, Amount, Currency, StorageError, TradeDate};
@@ -85,7 +86,7 @@ pub async fn create_cash_movement(
     pool: &SqlitePool,
     input: CreateCashMovementInput,
 ) -> Result<CashMovementRecord, StorageError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = Write::begin(pool).await?;
     let created_at = crate::storage::records::current_utc_timestamp()?;
     let stored_amount =
         Amount::try_from(format_decimal_amount(input.amount.as_decimal()).as_str())?;
@@ -102,12 +103,11 @@ pub async fn create_cash_movement(
     .bind(input.date.as_str())
     .bind(input.notes.as_deref())
     .bind(&created_at)
-    .execute(&mut *tx)
+    .execute(tx.connection())
     .await?;
 
     let id = result.last_insert_rowid();
-    tx.commit().await?;
-    super::portfolio_snapshots::refresh_cash_history(pool, input.date.as_str()).await;
+    tx.commit(History::From(input.date.as_str())).await?;
 
     Ok(CashMovementRecord {
         id,

@@ -1,6 +1,7 @@
 use sqlx::{Row, SqlitePool};
 use tracing::warn;
 
+use super::write::{History, Write};
 use crate::storage::portfolio::compute_portfolio_value_at;
 use crate::storage::records::PortfolioSnapshotRecord;
 use crate::storage::{Amount, Currency, StorageError};
@@ -11,7 +12,7 @@ pub async fn insert_portfolio_snapshot_if_missing(
     currency: Currency,
     recorded_at: &str,
 ) -> Result<(), StorageError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = Write::begin(pool).await?;
 
     sqlx::query(
         r#"
@@ -22,10 +23,10 @@ pub async fn insert_portfolio_snapshot_if_missing(
     .bind(total_value.as_scaled_i64())
     .bind(currency.as_str())
     .bind(recorded_at)
-    .execute(&mut *tx)
+    .execute(tx.connection())
     .await?;
 
-    tx.commit().await?;
+    tx.commit(History::Unchanged).await?;
     Ok(())
 }
 
@@ -54,14 +55,6 @@ pub async fn list_portfolio_snapshots(
             })
         })
         .collect()
-}
-
-pub(super) async fn refresh_cash_history(pool: &SqlitePool, date: &str) {
-    if let Err(error) =
-        recalculate_snapshots_from_date(pool, date, crate::fx_refresh::PRODUCT_BASE_CURRENCY).await
-    {
-        warn!(%error, date, "snapshot recalculation failed after cash change");
-    }
 }
 
 pub async fn recalculate_snapshots_from_date(
@@ -109,7 +102,7 @@ pub async fn recalculate_snapshots_from_date(
         }
     }
 
-    let mut tx = pool.begin().await?;
+    let mut tx = Write::begin(pool).await?;
     for (date, value) in updates {
         sqlx::query(
             r#"
@@ -121,11 +114,11 @@ pub async fn recalculate_snapshots_from_date(
         .bind(value.as_scaled_i64())
         .bind(currency.as_str())
         .bind(date)
-        .execute(&mut *tx)
+        .execute(tx.connection())
         .await?;
     }
 
-    tx.commit().await?;
+    tx.commit(History::Unchanged).await?;
 
     Ok(())
 }
